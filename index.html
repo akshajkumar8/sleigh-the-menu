@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sleigh the Menu · The Dinner Elf</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Outfit:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="css/styles.css" />
+  </head>
+  <body>
+    <div class="page">
+      <header class="mast">
+        <div class="brand">
+          <span class="mark" aria-hidden="true">S</span>
+          <strong>Sleigh the Menu</strong>
+        </div>
+        <p class="status" id="status-line">Waiting on the wish list</p>
+      </header>
+
+      <main class="stage">
+        <section class="panel chat-panel" aria-label="Chat with Chef Santa">
+          <header class="panel-head">
+            <span class="avatar santa" aria-hidden="true">🎅</span>
+            <div>
+              <h2>Chef Santa</h2>
+              <p>Tell him your wish. He sleighs the menu.</p>
+            </div>
+          </header>
+          <ol class="thread" id="manager-thread" aria-live="polite"></ol>
+          <form class="composer" id="manager-form">
+            <input id="manager-input" placeholder="Emails, a time, a budget…" autocomplete="off" />
+            <button type="submit" class="button secondary">Send</button>
+          </form>
+        </section>
+
+        <section class="menu-stage" aria-label="Tonight's menu">
+          <article class="menu-card" id="menu-card">
+            <p class="menu-kicker">Sleigh the Menu</p>
+            <h2 id="menu-title">The menu is blank</h2>
+            <p class="menu-when" id="menu-when">Courses appear as the replies come in.</p>
+            <p class="menu-guests" id="menu-guests">Holiday dinner · 6:30 PM · $85 table</p>
+            <div class="menu-rule" aria-hidden="true"><span></span></div>
+            <ol class="courses" id="courses">
+              <li class="course-slot waiting" data-course="starter">
+                <span>Starter</span>
+                <strong>Waiting on the emails</strong>
+              </li>
+              <li class="course-slot waiting" data-course="main">
+                <span>Main</span>
+                <strong>Waiting on the emails</strong>
+              </li>
+              <li class="course-slot waiting" data-course="side">
+                <span>Side</span>
+                <strong>Waiting on the emails</strong>
+              </li>
+              <li class="course-slot waiting" data-course="dessert">
+                <span>Dessert</span>
+                <strong>Waiting on the emails</strong>
+              </li>
+            </ol>
+            <div class="menu-rule" aria-hidden="true"><span></span></div>
+            <p class="menu-foot" id="menu-foot">No dishes yet.</p>
+          </article>
+        </section>
+
+        <section class="panel chat-panel crew-panel" aria-label="Crew conversation">
+          <header class="panel-head">
+            <span class="avatar crew" aria-hidden="true">HQ</span>
+            <div>
+              <h2>Dinner Elf HQ</h2>
+              <p>Communicator, Chef, and Shopper.</p>
+            </div>
+          </header>
+          <ol class="thread" id="crew-thread" aria-live="polite"></ol>
+        </section>
+      </main>
+    </div>
+
+    <script src="js/recipes.js"></script>
+    <script src="js/planner.js"></script>
+    <script src="js/app.js"></script>
+  </body>
+</html>

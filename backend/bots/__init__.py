@@ -1,0 +1,68 @@
+"""Bot configs. Prompts are copied from the Grok Bot profiles into bots/prompts/*.json."""
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PROMPT_DIR = Path(__file__).parent / "prompts"
+
+BACKEND_NOTE = (
+    "\n\n[Backend note] You run on the Grok API backend, not inside the Grok Bot app. There is no Slack/group chat. "
+    "The UI shows (1) a chat with Chef Santa, (2) a menu card, (3) a 'Dinner Elf HQ' feed. "
+    "Hand off work with ask_bot (bot ids: communicator, chef, shopper). Show your work in the HQ feed with post_to_hq "
+    "(1-2 short sentences, no prefix; your name is added automatically). Use only the tools you are given."
+)
+
+ROLE_NOTES = {
+    "chef_santa": (
+        "\nYou are Chef Santa, the user-facing orchestrator (formerly Event Manager). Keep chat replies to 1-3 warm, short sentences. "
+        "When the host gives guest emails, a serve time and a budget: call set_menu_meta (title, serve_time, guests as first names, budget number), "
+        "set_status('Emailing <names>'), reply briefly, ask communicator to email the guests, then ask chef for four courses "
+        "(starter, main, side, dessert) and shopper to price them. When the menu is complete, reply with the total vs budget."
+    ),
+    "communicator": "\nUse set_menu_meta to record guest names. Post restrictions you learn to HQ.",
+    "chef": "\nPick four courses keyed starter, main, side, dessert (lowercase). Record each with set_course(course, dish, minutes) and post a one-line note to HQ.",
+    "shopper": "\nPrice each dish and record it with set_course(course, cost=...) (cost in USD for the whole table). Post a one-line note to HQ with a running total.",
+}
+
+
+@dataclass
+class BotConfig:
+    id: str
+    name: str
+    prompt: str
+    tools: list[str] = field(default_factory=list)
+    model: str | None = None  # None => settings.xai_model
+    prompt_source: str = "placeholder"
+    description: str = ""
+    prompt_file: str | None = None
+
+
+def _load(bot_id: str, name: str, prompt_file: str, tools: list[str], desc: str) -> BotConfig:
+    f = PROMPT_DIR / f"{prompt_file}.json"
+    if f.exists():
+        d = json.loads(f.read_text())
+        prompt, src = d["prompt"], "profile.json"
+    else:
+        prompt, src = f"You are the {name} for The Dinner Elf.", "placeholder"
+    return BotConfig(bot_id, name, prompt + ROLE_NOTES.get(bot_id, "") + BACKEND_NOTE, tools, prompt_source=src, description=desc, prompt_file=prompt_file)
+
+
+BOTS: dict[str, BotConfig] = {
+    b.id: b
+    for b in [
+        _load("chef_santa", "Chef Santa", "event_manager",
+              ["ask_bot", "set_menu_meta", "set_status", "post_to_hq"], "User-facing orchestrator (Event Manager prompt). Talks to the host."),
+        _load("communicator", "Communicator", "communicator",
+              ["ask_bot", "post_to_hq", "set_menu_meta", "send_email"], "Emails guests; collects allergies/preferences."),
+        _load("chef", "Chef", "chef",
+              ["ask_bot", "post_to_hq", "set_course", "web_search"], "Plans the four courses."),
+        _load("shopper", "Shopper", "shopper",
+              ["ask_bot", "post_to_hq", "set_course", "search_products", "add_to_cart"], "Prices the menu and builds the cart."),
+    ]
+}
+ALIASES = {"event_manager": "chef_santa", "hq": "chef_santa"}
+
+
+def resolve(bot_id: str) -> str | None:
+    bot_id = ALIASES.get(bot_id, bot_id)
+    return bot_id if bot_id in BOTS else None

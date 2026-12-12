@@ -1,318 +1,221 @@
+// Sleigh the Menu: talks to the Dinner Elf backend (see backend/README.md).
+// Chat, HQ feed, menu card and status pill are all driven by GET /dinners/{id} plus the SSE stream /dinners/{id}/events.
 (function () {
-  const DIRECTORY = [
-    { name: "Maya", allergies: "peanuts", diet: "vegetarian", likes: "cranberry, potatoes", dislikes: "", quirks: "extra cranberry on the side" },
-    { name: "Theo", allergies: "dairy", diet: "none", likes: "lemon", dislikes: "", quirks: "ketchup on the potatoes" },
-    { name: "Nana", allergies: "gluten", diet: "gluten-free", likes: "apples", dislikes: "spicy", quirks: "" },
-    { name: "Leo", allergies: "", diet: "none", likes: "potatoes", dislikes: "mushrooms", quirks: "ranch on everything" },
-    { name: "Priya", allergies: "shellfish", diet: "vegan", likes: "spinach, lemon", dislikes: "", quirks: "hot sauce, always" },
-  ];
+  var API = String(window.SLEIGH_API_BASE || "http://localhost:8000").replace(/\/+$/, "");
+  var STORE_KEY = "sleigh.dinnerId";
 
-  const managerThread = document.getElementById("manager-thread");
-  const crewThread = document.getElementById("crew-thread");
-  const managerForm = document.getElementById("manager-form");
-  const managerInput = document.getElementById("manager-input");
-  const statusLine = document.getElementById("status-line");
+  var managerThread = document.getElementById("manager-thread");
+  var crewThread = document.getElementById("crew-thread");
+  var managerForm = document.getElementById("manager-form");
+  var managerInput = document.getElementById("manager-input");
+  var statusLine = document.getElementById("status-line");
 
-  let currentPlan = null;
-  let planning = false;
-  const brief = { occasion: "Holiday dinner", dinnerTime: "18:30", budget: "85" };
-  const COURSE_ORDER = ["starter", "main", "side", "dessert"];
-  const STOP = new Set(["please", "invite", "email", "emails", "budget", "of", "is", "at", "around", "serve", "serving", "dinner", "for", "the", "table", "wish", "wishing", "coming", "guest", "guests", "people", "and", "a", "an", "to", "my", "our", "with", "on", "in", "pm", "am", "dollars", "holiday", "christmas", "feast", "supper", "family", "new", "year", "years", "send", "these", "this"]);
-
-  function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
+  var dinnerId = null;
+  var source = null;
+  var liveBubble = null; // Chef Santa bubble that is filling in from chat.token events
+  var seen = {}; // message ids already on screen (SSE can replay after a reconnect)
+  var busy = false;
 
   function money(value) {
-    return `$${Number(value).toFixed(2)}`;
+    return "$" + Number(value).toFixed(2);
   }
 
-  function clockLabel(value) {
-    const [hour, minute] = String(value).split(":").map(Number);
-    const suffix = hour >= 12 ? "PM" : "AM";
-    const shown = hour % 12 || 12;
-    return minute ? `${shown}:${String(minute).padStart(2, "0")} ${suffix}` : `${shown} ${suffix}`;
+  function budgetLabel(value) {
+    var n = Number(value);
+    return Number.isInteger(n) ? "$" + n : money(n);
   }
 
   function setStatus(text) {
     statusLine.textContent = text;
   }
 
-  function to24(hour, minute, meridiem) {
-    let h = Number(hour);
-    const m = minute == null || minute === "" ? 0 : Number(minute);
-    const mark = String(meridiem || "").toLowerCase();
-    if (mark === "pm" && h < 12) h += 12;
-    if (mark === "am" && h === 12) h = 0;
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-  }
-
-  function absorbDetails(text) {
-    const budget = text.match(/\$\s*(\d+(?:\.\d{1,2})?)|\bbudget\s*(?:of|is|:)?\s*\$?\s*(\d+(?:\.\d{1,2})?)|\b(\d+(?:\.\d{1,2})?)\s*dollars\b/i);
-    if (budget) brief.budget = budget[1] || budget[2] || budget[3];
-    const clock = text.match(/\b(\d{1,2}):(\d{2})\s*(am|pm)?\b/i);
-    const spoken = text.match(/\b(\d{1,2})\s*(am|pm)\b/i);
-    if (clock) brief.dinnerTime = to24(clock[1], clock[2], clock[3]);
-    else if (spoken) brief.dinnerTime = to24(spoken[1], "00", spoken[2]);
-    const occasion = text.match(/\b((?:christmas|holiday|new year'?s|hanukkah|festive|family)\s+(?:dinner|feast|supper))\b/i);
-    if (occasion) brief.occasion = occasion[1].replace(/\b\w/g, (letter) => letter.toUpperCase());
-  }
-
-  function guestsFromField(value) {
-    const tokens = String(value || "")
-      .split(/[,;\n]/)
-      .map((item) => item.trim())
-      .filter(Boolean);
-    return tokens.map((token) => {
-      const name = token.split("@")[0].replace(/[._]/g, " ").trim();
-      const known = DIRECTORY.find((guest) => guest.name.toLowerCase() === name.toLowerCase());
-      if (known) return { ...known };
-      const titled = name.replace(/\b\w/g, (letter) => letter.toUpperCase());
-      return { name: titled || "Guest", allergies: "", diet: "none", likes: "", dislikes: "", quirks: "" };
-    });
-  }
-
-  function guestsFromMessage(text) {
-    const emails = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || [];
-    let rest = text;
-    emails.forEach((email) => {
-      rest = rest.replace(email, ",");
-    });
-    rest = rest
-      .replace(/\$\s*\d+(?:\.\d{1,2})?/g, " ")
-      .replace(/\b\d{1,2}:\d{2}\s*(?:am|pm)?\b/gi, " ")
-      .replace(/\b\d{1,2}\s*(?:am|pm)\b/gi, " ")
-      .replace(/\b\d+(?:\.\d{1,2})?\s*dollars\b/gi, " ");
-    const names = rest
-      .split(/[,;&\n]+|\band\b/i)
-      .map((part) =>
-        part
-          .split(/\s+/)
-          .map((word) => word.replace(/[^A-Za-z.'-]/g, ""))
-          .filter((word) => word.length > 1 && !STOP.has(word.toLowerCase()))
-          .join(" ")
-      )
-      .filter(Boolean);
-    const emailNames = emails.map((email) => email.split("@")[0].replace(/[._]/g, " "));
-    return guestsFromField([...emailNames, ...names].join(", "));
-  }
-
-  function isQuestion(text) {
-    const trimmed = text.trim();
-    return /\?$/.test(trimmed) || /^(who|what|when|where|why|how|are|is|can|do|did|will|should)\b/i.test(trimmed);
-  }
-
-  function shouldPlan(text) {
-    if (isQuestion(text) && !/@/.test(text) && !/,/.test(text)) return false;
-    const hasEmail = /@/.test(text);
-    const hasList = /,| and /i.test(text) && /[a-z]/i.test(text);
-    const hasKnown = DIRECTORY.some((guest) => new RegExp(`\\b${guest.name}\\b`, "i").test(text));
-    const command = /^(email|plan|start|build|invite)\b/i.test(text);
-    return hasEmail || hasList || hasKnown || command;
-  }
-
   function bubble(thread, who, text) {
-    const item = document.createElement("li");
-    item.className = `bubble ${who.toLowerCase().replace(/\s+/g, "-")}`;
-    const title = document.createElement("strong");
+    var item = document.createElement("li");
+    item.className = "bubble " + who.toLowerCase().replace(/\s+/g, "-");
+    var title = document.createElement("strong");
     title.textContent = who;
-    const body = document.createElement("span");
+    var body = document.createElement("span");
     body.textContent = text;
     item.append(title, body);
     thread.appendChild(item);
     thread.scrollTop = thread.scrollHeight;
+    return item;
   }
 
-  function sayToUser(text) {
-    bubble(managerThread, "Chef Santa", text);
-  }
-
-  function sayToCrew(who, text) {
-    bubble(crewThread, who, text);
-  }
-
-  function seedCrew() {
-    crewThread.innerHTML = "";
-    sayToCrew("Communicator", "Once the guest list lands, I'll write a check-in for each person and bring the replies back.");
-    sayToCrew("Chef", "No guest list yet. I'll draft the menu as soon as the replies arrive.");
-    sayToCrew("Shopper", "I'll build the cart when the ingredient list and the budget are ready.");
-  }
-
-  function resetMenu(title, when) {
-    document.getElementById("menu-title").textContent = title;
-    document.getElementById("menu-when").textContent = when;
-    document.getElementById("menu-guests").textContent = "Holiday dinner · 6:30 PM · $85 table";
-    const foot = document.getElementById("menu-foot");
-    foot.hidden = false;
-    foot.textContent = "The Chef has not plated anything yet.";
-    document.querySelectorAll(".course-slot").forEach((slot) => {
-      slot.className = "course-slot waiting";
-      slot.querySelector("strong").textContent = "Waiting on the emails";
-      const note = slot.querySelector("em");
-      if (note) note.remove();
-    });
-  }
-
-  function revealCourse(dish) {
-    const slot = document.querySelector(`.course-slot[data-course="${dish.course}"]`);
-    if (!slot) return;
-    slot.className = "course-slot live";
-    slot.querySelector("strong").textContent = dish.name;
-    let note = slot.querySelector("em");
-    if (!note) {
-      note = document.createElement("em");
-      slot.appendChild(note);
-    }
-    note.textContent = `${dish.minutes} min · ${money(dish.cost)}`;
-  }
-
-  function finishMenu(plan) {
-    document.getElementById("menu-title").textContent = plan.occasion;
-    document.getElementById("menu-when").textContent = `Served at ${plan.dinnerLabel}`;
-    document.getElementById("menu-guests").textContent = plan.guests.map((guest) => guest.name).join(" · ");
-    const foot = document.getElementById("menu-foot");
-    foot.textContent = "";
-    foot.hidden = true;
-  }
-
-  function restrictionLine(guest) {
-    const bits = [];
-    if (guest.allergies.length) bits.push(`allergies: ${guest.allergies.join(", ")}`);
-    if (guest.diet !== "none") bits.push(guest.diet);
-    if (guest.likes.length) bits.push(`likes ${guest.likes.join(" and ")}`);
-    if (guest.dislikes.length) bits.push(`skip ${guest.dislikes.join(" and ")}`);
-    if (guest.quirks.length) bits.push(guest.quirks.join("; "));
-    return bits.length ? `${guest.name} wrote back. ${bits.join(". ")}.` : `${guest.name} wrote back with no restrictions.`;
-  }
-
-  function setPlanning(active) {
-    planning = active;
+  function setBusy(active) {
+    busy = active;
     managerInput.disabled = active;
     managerForm.querySelector("button").disabled = active;
+    if (!active) managerInput.focus();
   }
 
-  async function runPlanning(guests) {
-    if (planning) return;
-    if (!guests.length) {
-      sayToUser("Send the emails or names here and I'll sleigh the menu.");
-      setStatus("Waiting on the wish list");
-      return;
+  function request(path, options) {
+    return fetch(API + path, options).then(function (response) {
+      if (response.ok) return response.json();
+      return response
+        .json()
+        .catch(function () {
+          return {};
+        })
+        .then(function (body) {
+          var error = new Error(body.detail || "HTTP " + response.status);
+          error.status = response.status;
+          throw error;
+        });
+    });
+  }
+
+  // ---- rendering ----------------------------------------------------------------
+  function addChat(message) {
+    if (seen[message.id]) return;
+    seen[message.id] = true;
+    if (liveBubble && message.role === "assistant") {
+      liveBubble.remove();
+      liveBubble = null;
     }
+    bubble(managerThread, message.author, message.text);
+  }
 
-    setPlanning(true);
-    seedCrew();
-    setStatus(`Emailing ${guests.map((guest) => guest.name).join(", ")}`);
-    resetMenu(brief.occasion, "Communicator is emailing the table.");
-    sayToUser(`Wish received. I'll have Communicator email ${guests.map((guest) => guest.name).join(", ")}, then I'll sleigh the menu as the replies come in.`);
+  function addHq(message) {
+    if (seen[message.id]) return;
+    seen[message.id] = true;
+    bubble(crewThread, message.bot_display, message.text);
+  }
 
-    const plan = window.DinnerPlanner.planDinner({
-      occasion: brief.occasion,
-      dinnerTime: brief.dinnerTime,
-      budget: brief.budget,
-      guests,
+  function renderMenu(menu) {
+    var title = document.getElementById("menu-title");
+    var when = document.getElementById("menu-when");
+    var guests = document.getElementById("menu-guests");
+    var foot = document.getElementById("menu-foot");
+    var complete = menu.courses.every(function (course) {
+      return course.dish && course.cost != null;
     });
 
-    if (!plan.ok) {
-      sayToUser(plan.error);
-      setPlanning(false);
-      setStatus("Waiting on the wish list");
-      return;
+    if (menu.is_empty) {
+      title.textContent = "The menu is blank";
+      when.textContent = "Tell Chef Santa the emails and each course will appear.";
+      guests.textContent = menu.title + " · " + menu.serve_time + " · " + budgetLabel(menu.budget) + " table";
+      foot.textContent = "The Chef has not plated anything yet.";
+    } else {
+      title.textContent = menu.title;
+      when.textContent = complete ? "Served at " + menu.serve_time : "Courses appear as the replies come in.";
+      guests.textContent = menu.guests.length
+        ? menu.guests.join(" · ")
+        : menu.title + " · " + menu.serve_time + " · " + budgetLabel(menu.budget) + " table";
+      foot.textContent = menu.over_budget
+        ? money(menu.total) + " · " + money(-menu.remaining) + " over the " + money(menu.budget) + " table"
+        : money(menu.total) + " · " + money(menu.remaining) + " still in the " + money(menu.budget) + " table";
     }
+    foot.hidden = false;
 
-    currentPlan = plan;
-    for (const guest of plan.guests) {
-      sayToCrew("Communicator", `Email sent to ${guest.name} about the ${plan.occasion.toLowerCase()}.`);
-      await sleep(280);
-      sayToCrew("Communicator", restrictionLine(guest));
-      await sleep(320);
-    }
-
-    sayToCrew("Chef", "I have the replies. I'll write one course at a time and skip anything the emails ruled out.");
-    await sleep(280);
-
-    for (const course of COURSE_ORDER) {
-      const dish = plan.menu.find((item) => item.course === course);
-      if (!dish) {
-        sayToCrew("Chef", `No safe ${course} survived the replies.`);
-        continue;
+    menu.courses.forEach(function (course) {
+      var slot = document.querySelector('.course-slot[data-course="' + course.course + '"]');
+      if (!slot) return;
+      var note = slot.querySelector("em");
+      if (!course.dish) {
+        slot.className = "course-slot waiting";
+        slot.querySelector("strong").textContent = "Waiting on the emails";
+        if (note) note.remove();
+        return;
       }
-      sayToCrew("Chef", `${course[0].toUpperCase()}${course.slice(1)}: ${dish.name}. It stays clear of every restriction in the inbox.`);
-      revealCourse(dish);
-      await sleep(360);
-      sayToCrew("Shopper", `${dish.name} is about ${money(dish.cost)}. I am keeping a running total.`);
-      await sleep(240);
-    }
-
-    sayToCrew(
-      "Shopper",
-      plan.overBudget
-        ? `The list lands at ${money(plan.total)}, which is over the ${money(plan.budget)} budget.`
-        : `The list lands at ${money(plan.total)}. ${money(plan.remaining)} is still free.`
-    );
-    finishMenu(plan);
-    const dishes = COURSE_ORDER.map((course) => plan.menu.find((dish) => dish.course === course))
-      .filter(Boolean)
-      .map((dish) => dish.name);
-    sayToUser(`The menu is up. ${dishes.join(", ")}. ${plan.overBudget ? "Shopper says we are over budget." : `Shopper kept it to ${money(plan.total)}.`}`);
-    setStatus(`Menu set for ${plan.guestCount} guests`);
-    setPlanning(false);
+      slot.className = "course-slot live";
+      slot.querySelector("strong").textContent = course.dish;
+      if (!note) {
+        note = document.createElement("em");
+        slot.appendChild(note);
+      }
+      var bits = [];
+      if (course.minutes != null) bits.push(course.minutes + " min");
+      if (course.cost != null) bits.push(money(course.cost));
+      note.textContent = bits.join(" · ");
+    });
   }
 
-  function answerManager(text) {
-    const lower = text.toLowerCase();
-    if (!currentPlan) {
-      const notes = [];
-      if (/\$\s*\d|\bbudget\s*(?:of|is|:)?\s*\$?\s*\d|\d\s*dollars/i.test(text)) notes.push(`the table is ${money(brief.budget)}`);
-      if (/\b\d{1,2}:\d{2}|\b\d{1,2}\s*(?:am|pm)\b/i.test(text)) notes.push(`dinner is at ${clockLabel(brief.dinnerTime)}`);
-      const heard = notes.length ? ` Heard you: ${notes.join(", ")}.` : "";
-      return `Send the emails or names here and I'll sleigh the menu.${heard}`;
-    }
-    if (/budget|price|cost|shop|list/.test(lower)) {
-      sayToCrew(
-        "Shopper",
-        currentPlan.overBudget
-          ? `Confirming for Chef Santa: ${money(currentPlan.total)} is over ${money(currentPlan.budget)}.`
-          : `Confirming for Chef Santa: ${money(currentPlan.total)}, with ${money(currentPlan.remaining)} left.`
-      );
-      return currentPlan.overBudget
-        ? `Shopper has us at ${money(currentPlan.total)}, over the ${money(currentPlan.budget)} budget.`
-        : `Shopper has the list at ${money(currentPlan.total)}. ${money(currentPlan.remaining)} is still in the budget.`;
-    }
-    if (/allerg|safe|email|restrict|diet/.test(lower)) {
-      const notes = currentPlan.guests
-        .filter((guest) => guest.allergies.length || guest.diet !== "none")
-        .map((guest) => `${guest.name}: ${[...guest.allergies, guest.diet === "none" ? "" : guest.diet].filter(Boolean).join(", ")}`);
-      sayToCrew("Communicator", notes.length ? `Reading the inbox back: ${notes.join("; ")}.` : "The inbox has no allergies on file.");
-      return notes.length
-        ? `Communicator has replies from the inbox. ${notes.join(". ")}.`
-        : "Communicator has replies, and nobody listed an allergy.";
-    }
-    if (/menu|course|eat|serv/.test(lower)) {
-      return `On the card now: ${currentPlan.menu.map((dish) => dish.name).join(", ")}. Dinner is at ${currentPlan.dinnerLabel}.`;
-    }
-    if (/when|time|schedule|cook/.test(lower)) {
-      const first = currentPlan.schedule[0];
-      sayToCrew("Chef", `Cooking starts at ${first.time} with ${first.title}.`);
-      return `Cooking starts at ${first.time} with ${first.title}. We sit down at ${currentPlan.dinnerLabel}.`;
-    }
-    return `The crew is holding ${currentPlan.occasion} for ${currentPlan.guestCount}. The menu is ${currentPlan.menu.map((dish) => dish.name).join(", ")}.`;
+  function applyState(state) {
+    managerThread.innerHTML = "";
+    crewThread.innerHTML = "";
+    seen = {};
+    liveBubble = null;
+    state.chat.forEach(addChat);
+    state.hq.forEach(addHq);
+    renderMenu(state.menu);
+    setStatus(state.status);
+    setBusy(Boolean(state.running));
   }
 
-  managerForm.addEventListener("submit", (event) => {
+  // ---- live events ----------------------------------------------------------------
+  function listen(type, handler) {
+    source.addEventListener(type, function (event) {
+      handler(JSON.parse(event.data));
+    });
+  }
+
+  function connect(afterId) {
+    if (source) source.close();
+    source = new EventSource(API + "/dinners/" + dinnerId + "/events?after=" + afterId);
+    listen("chat.token", function (data) {
+      if (!liveBubble) liveBubble = bubble(managerThread, "Chef Santa", "");
+      liveBubble.querySelector("span").textContent += data.text;
+      managerThread.scrollTop = managerThread.scrollHeight;
+    });
+    listen("chat.message", addChat);
+    listen("hq.message", addHq);
+    listen("menu.updated", renderMenu);
+    listen("status.updated", function (data) {
+      setStatus(data.text);
+    });
+    listen("error", function (data) {
+      bubble(managerThread, "Chef Santa", "Something went wrong in the kitchen: " + data.error);
+    });
+    listen("done", function () {
+      liveBubble = null;
+      setBusy(false);
+    });
+  }
+
+  // ---- startup / sending -----------------------------------------------------------
+  function createDinner() {
+    return request("/dinners", { method: "POST" });
+  }
+
+  function start() {
+    var fresh = new URLSearchParams(window.location.search).has("new");
+    var saved = fresh ? null : window.localStorage.getItem(STORE_KEY);
+    var load = saved
+      ? request("/dinners/" + saved).catch(function (error) {
+          if (error.status === 404) return createDinner();
+          throw error;
+        })
+      : createDinner();
+    load
+      .then(function (state) {
+        dinnerId = state.id;
+        window.localStorage.setItem(STORE_KEY, dinnerId);
+        applyState(state);
+        connect(state.last_event_id);
+      })
+      .catch(function () {
+        bubble(managerThread, "Chef Santa", "I can't reach the kitchen at " + API + ". Start the backend (see backend/README.md) and reload.");
+        setBusy(true);
+      });
+  }
+
+  managerForm.addEventListener("submit", function (event) {
     event.preventDefault();
-    const text = managerInput.value.trim();
-    if (!text || planning) return;
-    absorbDetails(text);
-    bubble(managerThread, "You", text);
+    var text = managerInput.value.trim();
+    if (!text || busy || !dinnerId) return;
     managerInput.value = "";
-    if (shouldPlan(text)) {
-      runPlanning(guestsFromMessage(text));
-      return;
-    }
-    sayToUser(answerManager(text));
+    setBusy(true);
+    request("/dinners/" + dinnerId + "/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: text }),
+    }).catch(function (error) {
+      bubble(managerThread, "Chef Santa", "I could not send that: " + error.message);
+      setBusy(false);
+    });
   });
 
-  resetMenu("The menu is blank", "Tell Chef Santa the emails and each course will appear.");
-  seedCrew();
-  sayToUser("Tell me what you're wishing for. Drop the emails or names here, plus a time or a budget if you have them, and I'll sleigh the menu.");
+  setBusy(true); // locked until the dinner loads
+  start();
 })();

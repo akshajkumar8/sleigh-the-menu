@@ -25,30 +25,27 @@ Sleigh the Menu uses four AI agents powered by Grok. The FastAPI backend coordin
 
 ```mermaid
 flowchart TD
-    A[Host Browser] --> B[Frontend]
-    B -->|REST API| C[FastAPI Backend]
-    C -->|Server-Sent Events| B
+    A[Host Browser] <-->|REST API and SSE| B[FastAPI Backend]
 
-    C <-->|Dinner State| D[(SQLite)]
-    C --> E[Agent Orchestration]
-    E <-->|Model Inference| F[xAI Grok]
+    B <-->|Dinner State| C[(SQLite)]
+    B --> D[Agent Orchestrator]
+    B <-->|Email| E[AgentMail]
+
+    E <--> F[Guests]
+    D <-->|Inference| G[xAI Grok]
 
     subgraph Agents[AI Agents]
-        G[Chef Santa]
-        H[Communicator]
-        I[Chef]
-        J[Shopper]
+        H[Chef Santa]
+        I[Communicator]
+        J[Chef]
+        K[Shopper]
     end
 
-    E --> G
-    E --> H
-    E --> I
-    E --> J
-
-    C <-->|Invitations and Replies| K[AgentMail]
-    K <-->|Email| L[Guests]
+    D --> H
+    D --> I
+    D --> J
+    D --> K
 ```
-
 | Agent | Responsibility |
 | --- | --- |
 | **Chef Santa** | Coordinates the dinner planning workflow and communicates with the host. |

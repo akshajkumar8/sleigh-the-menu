@@ -4,11 +4,16 @@ import sqlite3
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from .settings import settings
 
+_db_path = Path(settings.db_path)
+if _db_path.parent and str(_db_path.parent) not in {".", ""}:
+    _db_path.parent.mkdir(parents=True, exist_ok=True)
+
 _lock = threading.Lock()
-_db = sqlite3.connect(settings.db_path, check_same_thread=False, timeout=10)
+_db = sqlite3.connect(str(_db_path), check_same_thread=False, timeout=10)
 _db.execute("PRAGMA journal_mode=WAL")
 _db.execute("PRAGMA busy_timeout=5000")
 _db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, bot_id TEXT, created REAL)")

@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _BACKEND = Path(__file__).resolve().parents[1]
@@ -21,7 +22,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:4173,http://127.0.0.1:4173,http://localhost:8000,http://127.0.0.1:8000"
     max_tool_rounds: int = 12
     max_model_calls_per_dinner: int = 40
-    max_guests: int = 8
+    max_guests: int = Field(default=25, validation_alias=AliasChoices("max_guests_per_dinner", "max_guests"))
 
     mock_llm: bool = False
     mock_delay: float = 0.6
@@ -40,10 +41,33 @@ class Settings(BaseSettings):
     mail_poll_seconds: float = 20
     session_secret: str | None = None
     public_base_url: str | None = None
-    retention_days: int = 30
-    daily_live_dinners: int = 40
-    daily_email_sends: int = 80
-    max_clarifications: int = 2
+    public_deployment: bool = False
+    trust_proxy: bool = False
+    cookie_secure: bool = False
+    retention_days: int = Field(default=30, validation_alias=AliasChoices("dinner_retention_days", "retention_days"))
+    daily_live_dinners: int = Field(
+        default=3,
+        validation_alias=AliasChoices("max_live_dinners_per_host_per_day", "daily_live_dinners"),
+    )
+    daily_email_sends: int = Field(
+        default=90,
+        validation_alias=AliasChoices("max_global_emails_per_day", "daily_email_sends"),
+    )
+    max_clarifications: int = Field(
+        default=1,
+        validation_alias=AliasChoices("max_clarifications_per_guest", "max_clarifications"),
+    )
+    max_messages_per_dinner: int = 50
+    max_global_model_calls_per_day: int = 400
+    max_live_dinners_per_ip_per_day: int = 8
+    max_verification_attempts_per_hour: int = 8
+    max_verification_emails_per_hour: int = 4
+    max_recipient_invites_per_day: int = 3
+
+    require_host_verification: bool = True
+    turnstile_site_key: str | None = None
+    turnstile_secret_key: str | None = None
+    verification_code_ttl_seconds: int = 600
 
 
 settings = Settings()

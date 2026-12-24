@@ -35,6 +35,7 @@
 
   var dinnerId = null;
   var dinnerMode = "live";
+  var publicConfig = { default_mode: "live", verification_required: false, turnstile_site_key: null };
   var dinnerState = null;
   var source = null;
   var liveBubble = null;
@@ -700,11 +701,22 @@
     });
     var hostField = document.getElementById("invite-host-name");
     if (hostField && payload.host_name && !hostField.value) hostField.value = payload.host_name;
-    document.getElementById("invite-send").disabled = false;
+    var verify = state && state.host_verification;
+    var verifyBox = document.getElementById("invite-verify");
+    var needsVerify = Boolean(verify && verify.required && !verify.verified);
+    if (verifyBox) verifyBox.hidden = !needsVerify;
+    if (needsVerify) ensureTurnstile();
+    if (verify && verify.email) {
+      var emailField = document.getElementById("invite-host-email");
+      if (emailField && !emailField.value) emailField.value = verify.email;
+    }
+    document.getElementById("invite-send").disabled = needsVerify;
   }
 
   function applyState(state) {
     dinnerState = state;
+    var proceedBanner = document.getElementById("proceed-banner");
+    if (proceedBanner) proceedBanner.hidden = !(state && state.can_proceed);
     managerThread.innerHTML = "";
     crewThread.innerHTML = "";
     seen = {};
@@ -856,7 +868,7 @@
   function start(options) {
     options = options || {};
     var seq = ++bootSeq;
-    var mode = options.mode || window.localStorage.getItem(MODE_KEY) || "live";
+    var mode = options.mode || window.localStorage.getItem(MODE_KEY) || publicConfig.default_mode || "live";
     var fresh = Boolean(options.fresh);
     setReady(false);
     setStatus(mode === "demo" ? "Opening the demonstration…" : "Setting the table…");
@@ -1102,6 +1114,83 @@
   document.getElementById("cart-close").addEventListener("click", closeCart);
   if (cartExpand) cartExpand.addEventListener("click", openCart);
 
+  function verificationStatus(text) {
+    var status = document.getElementById("invite-verify-status");
+    if (status) status.textContent = text || "";
+  }
+
+  function turnstileToken() {
+    var input = document.querySelector("#turnstile-box [name='cf-turnstile-response']");
+    return input ? input.value : "";
+  }
+
+  function ensureTurnstile() {
+    var box = document.getElementById("turnstile-box");
+    if (!box || !publicConfig.turnstile_site_key) return;
+    box.hidden = false;
+    if (box.dataset.ready) return;
+    box.dataset.ready = "1";
+    var script = document.createElement("script");
+    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js";
+    script.async = true;
+    script.onload = function () {
+      if (window.turnstile) window.turnstile.render(box, { sitekey: publicConfig.turnstile_site_key });
+    };
+    document.head.appendChild(script);
+  }
+
+  function waitForTurnstile(timeoutMs) {
+    if (!publicConfig.turnstile_site_key) return Promise.resolve("");
+    ensureTurnstile();
+    var started = Date.now();
+    return new Promise(function (resolve, reject) {
+      (function poll() {
+        var token = turnstileToken();
+        if (token) return resolve(token);
+        if (Date.now() - started > (timeoutMs || 8000)) {
+          return reject(new Error("Complete the anti-abuse check, then try again."));
+        }
+        setTimeout(poll, 150);
+      })();
+    });
+  }
+
+  document.getElementById("invite-verify-send").addEventListener("click", function () {
+    if (!dinnerId) return;
+    var email = (document.getElementById("invite-host-email").value || "").trim();
+    waitForTurnstile().then(function (token) {
+      return request("/dinners/" + dinnerId + "/verify/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email, turnstile_token: token }),
+      });
+    }).then(function () {
+      verificationStatus("Check your email for a 6-digit code.");
+    }).catch(function (error) {
+      verificationStatus((error && error.message) || "The verification email could not be sent.");
+    });
+  });
+  document.getElementById("invite-verify-confirm").addEventListener("click", function () {
+    if (!dinnerId) return;
+    var code = (document.getElementById("invite-host-code").value || "").trim();
+    request("/dinners/" + dinnerId + "/verify/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: code }),
+    }).then(function (state) {
+      verificationStatus("Email verified. You can confirm the invitations.");
+      applyState(state);
+    }).catch(function (error) {
+      verificationStatus((error && error.message) || "That verification code could not be confirmed.");
+    });
+  });
+  document.getElementById("proceed-button").addEventListener("click", function () {
+    if (!dinnerId) return;
+    request("/dinners/" + dinnerId + "/proceed", { method: "POST" }).then(function () {
+      reloadDinner();
+    }).catch(function () {});
+  });
+
   document.getElementById("invite-send").addEventListener("click", function () {
     var hostField = document.getElementById("invite-host-name");
     var hostName = hostField && hostField.value.trim();
@@ -1141,5 +1230,16 @@
 
   setReady(false);
   resizeComposer();
-  start({ mode: "live", fresh: pendingNew });
+  request("/config").then(function (config) {
+    publicConfig = config || publicConfig;
+    var savedMode = window.localStorage.getItem(MODE_KEY);
+    var bootMode = savedMode || publicConfig.default_mode || "live";
+    if (bootMode === "demo") {
+      document.getElementById("demo-button").classList.add("active");
+      document.getElementById("live-button").classList.remove("active");
+    }
+    start({ mode: bootMode, fresh: pendingNew });
+  }).catch(function () {
+    start({ mode: "live", fresh: pendingNew });
+  });
 })();

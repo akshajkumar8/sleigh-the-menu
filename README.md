@@ -1,34 +1,139 @@
 # Sleigh the Menu
 
-The Dinner Elf plans a holiday dinner around allergies, budget, and questionable preferences.
+Sleigh the Menu is a Christmas dinner planner. The host talks with Chef Santa, guests reply by email, and a small team of agents turns those replies into a menu, recipes, and a grocery cart.
 
-The page has three parts:
+## Problem
 
-- A chat with Chef Santa. Send the emails and a time, and he sleighs the menu. Dinner and 6:30 PM are the defaults until you say otherwise. If a budget matters, say so in that chat.
-- A crew conversation where Communicator, Chef, and Shopper email friends and build the menu.
+Holiday dinner planning has to account for several guests at once: who is coming, what they cannot eat, what they prefer, and what still needs to be bought. Those details usually arrive as unstructured email replies. A useful planner has to collect them, keep confirmed allergies separate from preferences, and produce a menu the host can actually cook and shop for.
 
-Dietary notes come back as email replies. The menu card fills in one course at a time.
+## Features
 
-## Backend
+- Host chat with Chef Santa for guest emails, date, time, cuisine, and budget
+- Invitation confirmation before any live email is sent
+- Guest replies collected through AgentMail
+- Dietary extraction that keeps allergies, denials, severity, and enjoyed foods distinct
+- Four-course menu with recipes, measurements, and source links when available
+- Grocery cart with estimated prices, pantry marking, and retailer search links
+- Demonstration mode that needs no API keys and sends no email
+- Browser-session isolation, dinner deletion, and a privacy page
 
-The page now talks to a Python backend (FastAPI + xAI Grok) in [backend/](backend/README.md): chat, the Dinner Elf HQ feed, the menu card and the status pill all come from its API and SSE stream.
+## Architecture
 
-```bash
-cd backend && python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
-MOCK_LLM=1 uvicorn app.main:app --port 8000                              # scripted demo, no key
-op run --environment x4hvze4kflto5e535y6q5wg7uu --env-file=.env.example -- uvicorn app.main:app --port 8000   # real Grok, keys from the 1Password Environment
+Chef Santa talks with the host. Communicator, Chef, and Shopper work in Dinner Elf HQ. The FastAPI backend stores dinner state in SQLite and streams updates to the static frontend.
+
+```mermaid
+flowchart LR
+  Host[Host browser] --> UI[Static frontend]
+  UI --> API[FastAPI backend]
+  API --> DB[(SQLite)]
+  API --> Grok[xAI Grok]
+  API --> Mail[AgentMail]
+  Mail --> Guests[Guest inboxes]
+  Grok --> ChefSanta[Chef Santa]
+  Grok --> Communicator[Communicator]
+  Grok --> Chef[Chef]
+  Grok --> Shopper[Shopper]
 ```
 
-The frontend uses `http://localhost:8000` by default; change it in `js/config.js` or open the page with `?api=http://host:port`.
+- **Chef Santa** collects the host's request and reports progress.
+- **Communicator** sends invitations and reads stored guest replies.
+- **Chef** plans the starter, main, side, and dessert, then writes recipes.
+- **Shopper** builds a grocery cart from recipe ingredients. The cart is never checked out.
 
-## Run
+## Technology stack
+
+- Static frontend: HTML, CSS, and JavaScript
+- Backend: Python, FastAPI, SQLite, and Server-Sent Events
+- Model: xAI Grok (`grok-4.7`)
+- Email: AgentMail
+- Tests: pytest
+
+## Local installation
 
 ```bash
-python3 -m http.server 4173
+cd backend
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
 ```
 
-Open [http://localhost:4173](http://localhost:4173).
+To run the backend test suite from a clean checkout, install the development requirements instead:
 
-Tell Chef Santa who is coming, for example `Maya, Theo, Nana, Leo, Priya` or their email addresses. Add a time in the same message if you want. If a budget is required, tell Chef Santa in that chat. Then ask about the menu or the inbox. The cart total stays at the bottom of the cart.
+```bash
+cd backend
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements-dev.txt
+```
 
-The Dinner Elf bot template is at [https://x.ai/bot/8xAri7avbTCcX1IVgpHeJ](https://x.ai/bot/8xAri7avbTCcX1IVgpHeJ).
+Start the backend from `backend/`:
+
+```bash
+PYTHONPATH=. .venv/bin/uvicorn app.main:app --port 8000
+```
+
+In another terminal, from the repository root:
+
+```bash
+python3 serve_frontend.py
+```
+
+Open [http://localhost:4173](http://localhost:4173). The backend can also serve the page at [http://localhost:8000](http://localhost:8000). Use `?new` to start a fresh dinner.
+
+## Environment variables
+
+Copy `backend/.env.example` to `backend/.env`. Do not commit `.env`.
+
+| Variable | Purpose |
+|---|---|
+| `XAI_API_KEY` | Required for live Grok planning |
+| `XAI_MODEL` | Defaults to `grok-4.7` |
+| `XAI_BASE_URL` | Defaults to `https://api.x.ai/v1` |
+| `AGENTMAIL_API_KEY` | Required for live invitations and replies |
+| `AGENTMAIL_INBOX_ID` | Optional existing inbox id |
+| `AGENTMAIL_USERNAME` | Defaults to `chefsanta` |
+| `AGENTMAIL_DISPLAY_NAME` | Defaults to `Chef Santa` |
+| `AGENTMAIL_WEBHOOK_SECRET` | Required for public webhook delivery |
+| `AGENTMAIL_MOCK` | `1` records mail locally and does not call AgentMail |
+| `MOCK_LLM` | `1` runs the scripted demonstration planner |
+| `DB_PATH` | SQLite path, default `sessions.db` |
+
+If AgentMail is missing, live mode reports a configuration error and does not try another email provider.
+
+## Demo mode and live mode
+
+**Demo mode** uses the scripted planner. It needs no API keys, sends no email, and uses fictional guests.
+
+**Live mode** needs `XAI_API_KEY` for planning. Real invitations also need `AGENTMAIL_API_KEY`. The host must confirm the guest list before invitations are sent. Guest replies are interpreted, then merged into the stored guest profile. Confirmed allergens stay excluded even when severity is unknown.
+
+## Testing
+
+Backend tests force mock mode, blank live keys, and do not call Grok or AgentMail:
+
+```bash
+cd backend
+.venv/bin/pytest -q
+```
+
+## Privacy and dietary limitations
+
+Guest emails, replies, and dietary notes are stored with the dinner and are visible only to the browser session that created it. Delete this dinner removes that dinner's stored records.
+
+Dietary extraction is assistive. It can miss an unusual phrasing, and it is not a substitute for confirming restrictions with guests. The host should review the menu, recipes, and grocery labels before cooking or serving.
+
+## Grocery pricing limitations
+
+Cart prices are estimates from search results or demonstration fixtures. Some required items may have no price. Retailer links open search pages unless a verified product page is available. The app does not buy groceries or place orders.
+
+## Contributors and acknowledgments
+
+Contributors: Akshaj Kumar and Datt Patel.
+
+Sleigh the Menu was originally developed by Akshaj Kumar and Datt Patel at the 1Password × Grok Santa's Agenthon in San Francisco in December 2026. The original prototype used 1Password for credential management. Following the hackathon, Akshaj Kumar continued development of the application, including the AgentMail integration, guest response processing, recipe generation, grocery planning, and production-readiness improvements.
+
+Original hackathon repository: [dattpatel99/hackathon-santa](https://github.com/dattpatel99/hackathon-santa).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

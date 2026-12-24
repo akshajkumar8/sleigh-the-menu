@@ -33,7 +33,7 @@ Non-secret defaults live in `.env.example`: `XAI_MODEL`, `XAI_BASE_URL`, `DB_PAT
 
 Communicator sends invitations through AgentMail after the host confirms the guest list. Replies return to the Chef Santa inbox and are matched by thread, reply headers, invitation token, and guest address. `read_guest_replies` returns stored replies for the current dinner. The model does not search a mailbox.
 
-Local inbound mail can be polled. Public webhook delivery uses `POST /webhooks/agentmail` and requires `AGENTMAIL_WEBHOOK_SECRET`.
+Local inbound mail can be polled. Public webhook delivery uses `POST /webhooks/agentmail` and requires `AGENTMAIL_WEBHOOK_SECRET`. The production webhook URL is `https://<your-public-host>/webhooks/agentmail`. Create the AgentMail webhook for `message.received`, store the `whsec_` signing secret server-side, verify Svix signatures against the raw body, and deduplicate on `event_id` and `message_id` so webhook retries and local polling cannot process the same reply twice. The endpoint returns `204` immediately after signature checks.
 
 ## Frontend flow
 

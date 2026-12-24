@@ -110,9 +110,37 @@ Copy `backend/.env.example` to `backend/.env`. Do not commit `.env`.
 | `AGENTMAIL_WEBHOOK_SECRET` | Required for public webhook delivery |
 | `AGENTMAIL_MOCK` | `1` records mail locally and does not call AgentMail |
 | `MOCK_LLM` | `1` runs the scripted demonstration planner |
-| `DB_PATH` | SQLite path, default `sessions.db` |
+| `DB_PATH` | SQLite path, default `sessions.db`. On Railway use `/data/sessions.db`. |
+| `PUBLIC_DEPLOYMENT` | `1` enables public defaults, secure cookies, and webhook-secret enforcement |
+| `PUBLIC_BASE_URL` | Public HTTPS origin, for example `https://your-app.up.railway.app` |
+| `TRUST_PROXY` | `1` trusts `X-Forwarded-For` from the Railway proxy |
+| `COOKIE_SECURE` | `1` forces Secure session cookies |
+| `SESSION_SECRET` | Optional cookie and verification-code secret. If unset, one is stored in SQLite |
+| `REQUIRE_HOST_VERIFICATION` | `1` requires a host email code before live invitations |
+| `TURNSTILE_SITE_KEY` | Public Cloudflare Turnstile site key |
+| `TURNSTILE_SECRET_KEY` | Server-side Turnstile secret |
+| `MAX_GUESTS_PER_DINNER` | Defaults to `25` |
+| `MAX_LIVE_DINNERS_PER_HOST_PER_DAY` | Defaults to `3` |
+| `MAX_LIVE_DINNERS_PER_IP_PER_DAY` | Defaults to `8`. Public mode also applies the host daily dinner cap per IP |
+| `MAX_MESSAGES_PER_DINNER` | Defaults to `50` |
+| `MAX_CLARIFICATIONS_PER_GUEST` | Defaults to `1` |
+| `MAX_GLOBAL_EMAILS_PER_DAY` | Defaults to `90`, including verification and clarification emails |
+| `MAX_GLOBAL_MODEL_CALLS_PER_DAY` | Defaults to `400` |
+| `DINNER_RETENTION_DAYS` | Defaults to `30` |
+| `LIVE_MODE_ENABLED` | `0` turns live planning off |
+| `EMAIL_SENDING_ENABLED` | `0` turns outbound email off |
+| `DEMO_ONLY` | `1` forces demonstration mode |
+| `MAIL_POLL` | `1` keeps local inbox polling enabled |
 
 If AgentMail is missing, live mode reports a configuration error and does not try another email provider.
+
+## Public deployment
+
+The production service is one FastAPI process that serves the Christmas page, API, and Server-Sent Events. Railway should use the root `Dockerfile`, inject `PORT`, and mount a volume at `/data`. New public visitors start in Demo mode. Live mode still uses Grok and AgentMail after the host confirms invitations.
+
+AgentMail webhook URL: `https://<your-public-host>/webhooks/agentmail`. In the AgentMail Console, create a webhook for that HTTPS URL, subscribe only to `message.received`, and copy the endpoint signing secret into `AGENTMAIL_WEBHOOK_SECRET`. The secret starts with `whsec_`. The server verifies Svix headers `svix-id`, `svix-timestamp`, and `svix-signature` against the raw body, deduplicates on payload `event_id`, and returns `204` before processing so delivery stays inside AgentMail's 15-second window. Local development can keep inbox polling enabled. After a restart, polling and webhook retries recover delayed replies without applying the same `message_id` twice.
+
+Cloudflare Turnstile is required for public live verification. Create a Turnstile widget for the public hostname, then set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. The browser renders the widget; the server verifies the token with Cloudflare before sending a host verification email.
 
 ## Demo mode and live mode
 

@@ -12,7 +12,7 @@
       href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Outfit:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="css/styles.css?v=20261224s" />
+    <link rel="stylesheet" href="css/styles.css?v=20261224t" />
   </head>
   <body>
     <div class="page">
@@ -73,6 +73,10 @@
             <p id="invite-meta"></p>
             <ul id="invite-guests"></ul>
             <label class="invite-host" for="invite-host-name">Host name <input id="invite-host-name" type="text" maxlength="80" placeholder="Optional" /></label>
+            <p class="invite-verify-remembered" id="invite-verify-remembered" hidden>
+              Verified as <span id="invite-verified-email"></span>.
+              <button type="button" class="invite-verify-switch" id="invite-verify-switch">Use a different email</button>
+            </p>
             <div class="invite-verify" id="invite-verify" hidden>
               <label class="invite-host" for="invite-host-email">Host email <input id="invite-host-email" type="email" maxlength="120" placeholder="you@example.com" aria-describedby="invite-verify-help" /></label>
               <p class="invite-verify-help" id="invite-verify-help">Verify your email to help prevent spam and unauthorized invitations.</p>
@@ -216,6 +220,6 @@
     </dialog>
 
     <script src="js/config.js?v=20261224r"></script>
-    <script src="js/app.js?v=20261224r"></script>
+    <script src="js/app.js?v=20261224t"></script>
   </body>
 </html>

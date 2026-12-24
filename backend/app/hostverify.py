@@ -8,7 +8,9 @@ import time
 
 import httpx
 
-from . import dinners, limits
+from fastapi import Request, Response
+
+from . import access, dinners, limits
 from .guests import valid_email
 from .settings import settings
 from .store import _db, _lock
@@ -21,6 +23,10 @@ with _lock:
         dinner_id TEXT PRIMARY KEY, email TEXT, code_hash TEXT, expires REAL,
         attempts INTEGER, verified INTEGER, sent REAL
     );
+    CREATE TABLE IF NOT EXISTS host_remembered (
+        token_hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires REAL NOT NULL,
+        created REAL NOT NULL, revoked INTEGER NOT NULL DEFAULT 0
+    );
     """)
     cols = {r[1] for r in _db.execute("PRAGMA table_info(dinners)").fetchall()}
     for col, decl in (("host_email", "TEXT"), ("host_verified", "INTEGER"), ("proceed_available", "INTEGER")):
@@ -29,9 +35,24 @@ with _lock:
     _db.commit()
 
 
+REMEMBER_COOKIE = "sleigh_host_verify"
+
+
+def _secret() -> str:
+    return settings.session_secret or dinners.ensure_secret()
+
+
 def _hash_code(dinner_id: str, code: str) -> str:
-    secret = settings.session_secret or dinners.ensure_secret()
-    return hmac.new(secret.encode(), f"{dinner_id}:{code}".encode(), hashlib.sha256).hexdigest()
+    return hmac.new(_secret().encode(), f"{dinner_id}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def _hash_remember_token(token: str) -> str:
+    return hmac.new(_secret().encode(), f"host-verify:{token}".encode(), hashlib.sha256).hexdigest()
+
+
+def remember_seconds() -> int:
+    days = max(1, int(getattr(settings, "host_verify_remember_days", 30) or 30))
+    return days * 24 * 60 * 60
 
 
 def required() -> bool:
@@ -51,12 +72,106 @@ def host_email(dinner_id: str) -> str | None:
 
 
 def public_state(dinner_id: str) -> dict:
+    verified = is_verified(dinner_id) if dinners.mode(dinner_id) == "live" else True
     return {
         "required": required() and dinners.mode(dinner_id) == "live",
-        "verified": is_verified(dinner_id) if dinners.mode(dinner_id) == "live" else True,
+        "verified": verified,
         "email": host_email(dinner_id),
+        "remembered": bool(verified and dinners.mode(dinner_id) == "live"),
         "turnstile_site_key": settings.turnstile_site_key or None,
     }
+
+
+def read_remember_token(request: Request) -> str | None:
+    token = (request.cookies.get(REMEMBER_COOKIE) or "").strip()
+    return token or None
+
+
+def remembered_record(token: str | None) -> dict | None:
+    if not token:
+        return None
+    rows = dinners._q(
+        "SELECT email, expires, revoked FROM host_remembered WHERE token_hash=?",
+        (_hash_remember_token(token),),
+    )
+    if len(rows) != 1:
+        return None
+    email, expires, revoked = rows[0]
+    if revoked or time.time() >= float(expires):
+        return None
+    return {"email": email, "expires": float(expires)}
+
+
+def remembered_email(request: Request) -> str | None:
+    record = remembered_record(read_remember_token(request))
+    return record["email"] if record else None
+
+
+def set_remember_cookie(response: Response, token: str, request: Request | None = None):
+    response.set_cookie(
+        REMEMBER_COOKIE,
+        token,
+        httponly=True,
+        samesite="lax",
+        path="/",
+        max_age=remember_seconds(),
+        secure=access.cookie_secure(request),
+    )
+
+
+def clear_remember_cookie(response: Response, request: Request | None = None):
+    response.delete_cookie(
+        REMEMBER_COOKIE,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=access.cookie_secure(request),
+    )
+
+
+def issue_remembered(email: str) -> str:
+    token = secrets.token_urlsafe(32)
+    now = time.time()
+    dinners._x(
+        "INSERT INTO host_remembered (token_hash,email,expires,created,revoked) VALUES (?,?,?,?,0)",
+        (_hash_remember_token(token), email.lower(), now + remember_seconds(), now),
+    )
+    return token
+
+
+def revoke_token(token: str | None):
+    if not token:
+        return
+    dinners._x("UPDATE host_remembered SET revoked=1 WHERE token_hash=?", (_hash_remember_token(token),))
+
+
+def revoke_request(request: Request):
+    revoke_token(read_remember_token(request))
+
+
+def sync_remembered(request: Request, dinner_id: str):
+    """Apply a still-valid remembered verification to this dinner. Never extends expiry."""
+    if dinners.mode(dinner_id) != "live" or not required():
+        return
+    if is_verified(dinner_id):
+        return
+    record = remembered_record(read_remember_token(request))
+    if not record:
+        return
+    current = (host_email(dinner_id) or "").lower()
+    if current and current != record["email"]:
+        return
+    dinners._x(
+        "UPDATE dinners SET host_email=?, host_verified=1, updated=? WHERE id=?",
+        (record["email"], time.time(), dinner_id),
+    )
+
+
+def forget_dinner(dinner_id: str):
+    dinners._x(
+        "UPDATE dinners SET host_verified=0, updated=? WHERE id=?",
+        (time.time(), dinner_id),
+    )
 
 
 async def verify_turnstile(token: str | None, ip: str | None) -> bool:
@@ -138,4 +253,4 @@ def confirm(dinner_id: str, code: str, ip: str) -> dict:
         return {"ok": False, "error": "That verification code is invalid or expired."}
     dinners._x("UPDATE host_verifications SET verified=1, code_hash=? WHERE dinner_id=?", (_hash_code(dinner_id, secrets.token_hex(8)), dinner_id))
     dinners._x("UPDATE dinners SET host_verified=1, host_email=?, updated=? WHERE id=?", (email, time.time(), dinner_id))
-    return {"ok": True, "email": email}
+    return {"ok": True, "email": email, "remember_token": issue_remembered(email)}

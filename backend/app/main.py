@@ -160,6 +160,7 @@ async def create_dinner(request: Request, response: Response, body: NewDinner | 
     did = dinners.create(owner, mode)
     if body.host_name:
         dinners._x("UPDATE dinners SET host_name=? WHERE id=?", (body.host_name[:80], did))
+    hostverify.sync_remembered(request, did)
     dinners.log_usage("dinner", did, access.client_ip(request))
     return _state(did)
 
@@ -282,8 +283,14 @@ async def dinner_events(did: str, request: Request, after: int | None = None, fo
 
 
 @app.post("/dinners/{did}/verify/start")
-async def start_verification(did: str, body: VerifyStart, request: Request):
+async def start_verification(did: str, body: VerifyStart, request: Request, response: Response):
     access.require_owner(request, did)
+    address = (body.email or "").strip().lower()
+    remembered = hostverify.remembered_email(request)
+    if remembered and address and remembered != address:
+        hostverify.revoke_request(request)
+        hostverify.clear_remember_cookie(response, request)
+        hostverify.forget_dinner(did)
     result = await hostverify.start(did, body.email, access.client_ip(request), body.turnstile_token)
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "Verification could not start.")
@@ -291,12 +298,26 @@ async def start_verification(did: str, body: VerifyStart, request: Request):
 
 
 @app.post("/dinners/{did}/verify/confirm")
-def confirm_verification(did: str, body: VerifyConfirm, request: Request):
+def confirm_verification(did: str, body: VerifyConfirm, request: Request, response: Response):
     access.require_owner(request, did)
     result = hostverify.confirm(did, body.code, access.client_ip(request))
     if not result.get("ok"):
         raise HTTPException(400, result.get("error") or "Verification failed.")
-    return {**_state(did), "verification": result}
+    token = result.pop("remember_token", None)
+    if token:
+        hostverify.revoke_request(request)
+        hostverify.set_remember_cookie(response, token, request)
+    public = {key: value for key, value in result.items() if key != "remember_token"}
+    return {**_state(did), "verification": public}
+
+
+@app.post("/dinners/{did}/verify/forget")
+def forget_verification(did: str, request: Request, response: Response):
+    access.require_owner(request, did)
+    hostverify.revoke_request(request)
+    hostverify.forget_dinner(did)
+    hostverify.clear_remember_cookie(response, request)
+    return _state(did)
 
 
 @app.post("/dinners/{did}/proceed", status_code=202)

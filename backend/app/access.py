@@ -64,6 +64,9 @@ def require_owner(request: Request, dinner_id: str) -> str:
     digest = owner_hash(request)
     if not digest or not dinners.owned_by(dinner_id, digest):
         raise HTTPException(404, "dinner not found")
+    from . import hostverify
+
+    hostverify.sync_remembered(request, dinner_id)
     return digest
 
 

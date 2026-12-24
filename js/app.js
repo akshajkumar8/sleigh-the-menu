@@ -703,8 +703,15 @@
     if (hostField && payload.host_name && !hostField.value) hostField.value = payload.host_name;
     var verify = state && state.host_verification;
     var verifyBox = document.getElementById("invite-verify");
+    var rememberedBox = document.getElementById("invite-verify-remembered");
     var needsVerify = Boolean(verify && verify.required && !verify.verified);
+    var showRemembered = Boolean(verify && verify.required && verify.verified && verify.email);
     if (verifyBox) verifyBox.hidden = !needsVerify;
+    if (rememberedBox) rememberedBox.hidden = !showRemembered;
+    if (showRemembered) {
+      var verifiedEmail = document.getElementById("invite-verified-email");
+      if (verifiedEmail) verifiedEmail.textContent = verify.email;
+    }
     if (needsVerify) ensureTurnstile();
     if (verify && verify.email) {
       var emailField = document.getElementById("invite-host-email");
@@ -1234,6 +1241,19 @@
       applyState(state);
     }).catch(function (error) {
       verificationStatus((error && error.message) || "That verification code could not be confirmed.");
+    });
+  });
+  document.getElementById("invite-verify-switch").addEventListener("click", function () {
+    if (!dinnerId) return;
+    request("/dinners/" + dinnerId + "/verify/forget", { method: "POST" }).then(function (state) {
+      var emailField = document.getElementById("invite-host-email");
+      var codeField = document.getElementById("invite-host-code");
+      if (emailField) emailField.value = "";
+      if (codeField) codeField.value = "";
+      verificationStatus("Enter the host email you want to verify.");
+      applyState(state);
+    }).catch(function (error) {
+      verificationStatus((error && error.message) || "The verified email could not be changed.");
     });
   });
   document.getElementById("proceed-button").addEventListener("click", function () {

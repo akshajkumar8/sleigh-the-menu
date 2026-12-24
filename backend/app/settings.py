@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     turnstile_site_key: str | None = None
     turnstile_secret_key: str | None = None
     verification_code_ttl_seconds: int = 600
+    host_verify_remember_days: int = 30
 
 
 settings = Settings()

@@ -29,7 +29,7 @@
         </section>
         <section>
           <h2>How Your Information Is Used</h2>
-          <p>Live invitations are sent from the Chef Santa AgentMail inbox when AgentMail is configured. Before live invitations are sent, the host must confirm the guest list and verify a host email address. Verification codes expire and can be used once. Replies return to that inbox and are processed by the server. If AgentMail is not configured, live invitations are not sent. Menu planning uses the xAI Grok API. Demonstration mode does not send email and does not call those services.</p>
+          <p>Live invitations are sent from the Chef Santa AgentMail inbox when AgentMail is configured. Before live invitations are sent, the host must confirm the guest list and verify a host email address. Verification codes expire and can be used once. After a successful check, the same browser can remember that verified host email for 30 days. The remembered verification is stored as a secure cookie and checked by the server. It is not kept in localStorage. It ends after 30 days, if cookies are cleared, in a different browser, or if the host email changes. Each new dinner still requires confirmation before invitations are sent. Replies return to that inbox and are processed by the server. If AgentMail is not configured, live invitations are not sent. Menu planning uses the xAI Grok API. Demonstration mode does not send email and does not call those services.</p>
         </section>
         <section>
           <h2>Guest Privacy</h2>
@@ -37,7 +37,7 @@
         </section>
         <section>
           <h2>Data Retention and Deletion</h2>
-          <p>Dinner records are kept for 30 days unless a different retention period is configured, then removed automatically. You can also delete a dinner with Delete this dinner.</p>
+          <p>Dinner records are kept for 30 days unless a different retention period is configured, then removed automatically. You can also delete a dinner with Delete this dinner. Remembered host email verification lasts 30 days on the same browser and does not keep guest replies or dinner details after that dinner is deleted.</p>
         </section>
         <section>
           <h2>Dietary Information</h2>

@@ -8,7 +8,9 @@ import uuid
 from .settings import settings
 
 _lock = threading.Lock()
-_db = sqlite3.connect(settings.db_path, check_same_thread=False)
+_db = sqlite3.connect(settings.db_path, check_same_thread=False, timeout=10)
+_db.execute("PRAGMA journal_mode=WAL")
+_db.execute("PRAGMA busy_timeout=5000")
 _db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, bot_id TEXT, created REAL)")
 _db.execute("CREATE TABLE IF NOT EXISTS messages (n INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, msg TEXT, created REAL)")
 _db.commit()

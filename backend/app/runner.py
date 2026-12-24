@@ -12,12 +12,17 @@ loop); the per-dinner asyncio.Lock here guards the running flag / inbox hand-off
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 
 from bots import BOTS
-from . import dinners, mock
+from . import complete, dinners, mock, workflow
+from .guests import parse_guest_entries
 from .agent import client, run_events
+from .retry import call_with_retry, classify_model_error
 from .settings import settings
+
+log = logging.getLogger("sleigh.runner")
 
 MID_RUN_PREFIX = "[The host wrote this while you were working]"
 FALLBACK_REPLY = "Got it. I've passed that to the team and they'll work it in as soon as the current step finishes."
@@ -50,6 +55,7 @@ class DinnerRun:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     inbox: list[Pending] = field(default_factory=list)
     running: bool = False
+    recovering: bool = False
     tasks: set = field(default_factory=set)  # strong refs: worker + quick-reply tasks
 
 
@@ -110,8 +116,9 @@ async def _worker(did: str, st: DinnerRun, first: str):
         while batch:
             try:
                 await _turn(did, st, batch)
+                await _after_turn(did)
             except Exception as e:  # noqa: BLE001
-                dinners.emit(did, "error", {"error": f"{type(e).__name__}: {e}"})
+                await _handle_run_error(did, e)
             async with st.lock:
                 left, st.inbox[:] = list(st.inbox), []
                 if not left:  # atomic with respect to submit(): a later message starts a fresh worker
@@ -129,14 +136,28 @@ async def _worker(did: str, st: DinnerRun, first: str):
 
 
 async def _turn(did: str, st: DinnerRun, batch: list[Pending]):
-    if settings.mock_llm:
+    demo = settings.mock_llm or dinners.mode(did) == "demo"
+    if demo:
         if batch[0].mid_run:  # leftovers from a finished run: acknowledge them in HQ
             await mock.handle_notes(did, batch)
+        elif dinners.mode(did) == "demo":
+            await mock.run_demo(did, batch[0].text, drain=lambda: _take(st))
         else:
             await mock.run(did, batch[0].text, drain=lambda: _take(st))
             await mock.handle_notes(did, await _take(st))  # anything that arrived during the last step
         return
+    text = batch[0].text
+    workflow.absorb_host_details(did, text)
+    note = await workflow.maybe_confirm_and_send(did, text)
+    if note:
+        dinners.add_chat(did, "assistant", "Chef Santa", note)
+        return
+    if dinners.workflow(did) == "awaiting_confirmation" and parse_guest_entries(text):
+        dinners.add_chat(did, "assistant", "Chef Santa", "Please review the invitation details below, then confirm when you're ready.")
+        dinners.post_hq(did, "communicator", "Guest list is ready. Waiting for the host to confirm before any email is sent.")
+        return
     items = dinners.load_items(did)
+    items.append({"role": "user", "content": "Authoritative dinner state. Use these facts; do not reconstruct them from chat.\n" + dinners.summary(did)})
     for p in batch:
         user = {"role": "user", "content": p.as_text()}
         items.append(user)
@@ -145,7 +166,11 @@ async def _turn(did: str, st: DinnerRun, batch: list[Pending]):
     async def drain() -> list[dict]:
         return [{"role": "user", "content": p.as_text()} for p in await _take(st)]
 
-    ctx = {"dinner_id": did, "depth": 0, "drain": drain}
+    if dinners.model_calls(did) >= settings.max_model_calls_per_dinner:
+        dinners.add_chat(did, "assistant", "Chef Santa", "I've reached the planning limit for this dinner. Your saved menu and replies are still here.")
+        return
+    dinners.bump_model_calls(did)
+    ctx = {"dinner_id": did, "depth": 0, "drain": drain, "revision": dinners.revision(did)}
     async for ev in run_events("chef_santa", items, ctx):
         if ev["type"] == "token":
             dinners.emit(did, "chat.token", {"text": ev["text"]})
@@ -154,7 +179,75 @@ async def _turn(did: str, st: DinnerRun, batch: list[Pending]):
         elif ev["type"] == "item":
             dinners.add_item(did, ev["item"])
         elif ev["type"] == "error":
-            dinners.emit(did, "error", {"error": ev["error"]})
+            await _handle_run_error(did, RuntimeError(ev["error"]), detail=ev["error"])
+
+
+def _shopping_incomplete(did: str) -> bool:
+    menu = dinners.menu(did)
+    if menu["is_empty"] or not all(course.get("dish") for course in menu["courses"]):
+        return False
+    return not complete.cart_ready(did)
+
+
+async def _after_turn(did: str) -> None:
+    workflow_ = dinners.workflow(did)
+    launch_flow = workflow_ in {"finding_groceries", "preparing_menu", "dinner_ready", "reviewing_preferences"}
+    if launch_flow and complete.cart_ready(did):
+        complete.maybe_complete(did)
+        return
+    if launch_flow and _shopping_incomplete(did):
+        dinners.set_workflow(did, "finding_groceries")
+        dinners.set_status(did, "Finding groceries")
+        dinners.set_error(
+            did,
+            "Grocery pricing did not finish. Your menu is still here.",
+            scope="shopping",
+            retry="retry-cart",
+        )
+
+
+async def _handle_run_error(did: str, exc: BaseException, detail: str | None = None) -> None:
+    text = detail or f"{type(exc).__name__}: {exc}"
+    log.warning("dinner %s run error: %s", did, text)
+    dinners.emit(did, "error", {"error": text})
+    kind = classify_model_error(exc if isinstance(exc, Exception) else RuntimeError(text))
+    menu_ready = not dinners.menu(did)["is_empty"]
+    if menu_ready and (_shopping_incomplete(did) or dinners.workflow(did) in {"finding_groceries", "dinner_ready"}):
+        if complete.cart_ready(did):
+            complete.maybe_complete(did)
+            return
+        st = _run(did)
+        if kind in {"rate_limit", "transient"} and not st.recovering:
+            st.recovering = True
+            dinners.set_status(did, "Retrying grocery pricing")
+            dinners.post_hq(did, "shopper", "Grocery pricing hit a temporary limit. Retrying the cart from the current menu.")
+            try:
+                await _turn(did, st, [Pending("Retry the grocery cart from the current menu and diner count. Do not change the menu.")])
+                if complete.cart_ready(did):
+                    complete.maybe_complete(did)
+                    return
+            except Exception as retry_exc:  # noqa: BLE001
+                log.warning("dinner %s shopping retry failed: %s", did, retry_exc)
+                dinners.emit(did, "error", {"error": f"{type(retry_exc).__name__}: {retry_exc}"})
+            finally:
+                st.recovering = False
+        dinners.set_workflow(did, "finding_groceries")
+        dinners.set_status(did, "Grocery pricing needs another try")
+        dinners.set_error(
+            did,
+            "Grocery pricing hit a temporary problem. Your menu is still here.",
+            scope="shopping",
+            retry="retry-cart",
+            detail=text,
+        )
+        return
+    dinners.set_error(
+        did,
+        "The kitchen hit a problem. Your dinner is still here.",
+        scope="kitchen",
+        retry="reload",
+        detail=text,
+    )
 
 
 # ---- quick reply while the team is busy ---------------------------------------------
@@ -163,6 +256,7 @@ async def _quick_reply(did: str, p: Pending):
         try:
             reply = mock.quick_reply(did, p.text) if settings.mock_llm else await _model_quick_reply(did, p.text)
         except Exception as e:  # noqa: BLE001
+            log.warning("quick reply failed for %s: %s", did, e)
             dinners.emit(did, "error", {"error": f"Quick reply failed ({type(e).__name__}: {e}); sent a holding reply instead."})
             reply = FALLBACK_REPLY
         p.reply = reply
@@ -173,9 +267,12 @@ async def _quick_reply(did: str, p: Pending):
 
 async def _model_quick_reply(did: str, text: str) -> str:
     bot = BOTS["chef_santa"]
-    resp = await client().responses.create(
-        model=bot.model or settings.xai_model, instructions=QUICK_INSTRUCTIONS + "\n\n" + dinners.summary(did),
-        input=[{"role": "user", "content": text}], store=False, max_output_tokens=300)
+    resp = await call_with_retry(
+        lambda: client().responses.create(
+            model=bot.model or settings.xai_model, instructions=QUICK_INSTRUCTIONS + "\n\n" + dinners.summary(did),
+            input=[{"role": "user", "content": text}], store=False, max_output_tokens=300),
+        label="quick_reply",
+    )
     out = (getattr(resp, "output_text", None) or "").strip()
     if not out:
         raise RuntimeError("empty reply from the model")

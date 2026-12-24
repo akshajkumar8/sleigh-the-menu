@@ -1,0 +1,565 @@
+"""Outbound invitations and inbound replies through AgentMail.
+Processing does not depend on a browser or a model turn."""
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+import re
+import secrets
+import time
+from email.utils import parseaddr
+
+from . import agentmail, dinners
+from .dietary import extract_guest_reply, merge_reply
+from .settings import settings
+from .tools import ToolNotConfigured
+
+TOKEN_RE = re.compile(r"\bstm-[a-f0-9]{10}\b", re.I)
+QUOTE_RE = re.compile(r"\nOn .+ wrote:\n|\n-----Original Message-----|\nFrom: .+\nSent: ", re.I)
+AUTO_RE = re.compile(r"out of (the )?office|automatic reply|auto[- ]reply|mail delivery failed|undeliverable", re.I)
+
+_poll_task: asyncio.Task | None = None
+_poll_lock = asyncio.Lock()
+
+
+def using_agentmail() -> bool:
+    return agentmail.configured()
+
+
+def email_provider() -> str:
+    if using_agentmail():
+        return "agentmail"
+    return "none"
+
+
+def live_email_ready() -> bool:
+    return using_agentmail()
+
+
+def inbound_ready() -> bool:
+    return using_agentmail()
+
+
+def reply_inbox() -> str | None:
+    if using_agentmail():
+        return agentmail.inbox_address()
+    return None
+
+
+def reply_address(token: str) -> str:
+    return reply_inbox() or agentmail.inbox_address()
+
+
+def invitation_bodies(guest_name: str, host_name: str, when: str, serve_time: str) -> tuple[str, str, str]:
+    from .guests import greeting_name
+
+    host = (host_name or "").strip()
+    guest = greeting_name(guest_name)
+    subject = f"You're invited to {host}'s Christmas dinner! 🎄" if host and host != "your host" else "You're invited to Christmas dinner! 🎄"
+    opening = (
+        f"{host} is hosting Christmas dinner, and I'm helping put together a menu everyone will enjoy!"
+        if host and host != "your host"
+        else "You're invited to Christmas dinner, and I'm helping put together a menu everyone will enjoy!"
+    )
+    text = (
+        f"Hi {guest},\n\n"
+        f"{opening}\n\n"
+        f"{when}\n"
+        f"{serve_time}\n\n"
+        "Before I get cooking, I'd love to know:\n"
+        "• Will you be joining us?\n"
+        "• Do you have any food allergies or dietary restrictions?\n"
+        "• Are there any dishes you particularly love or dislike?\n\n"
+        "Simply reply to this email with your preferences, and I'll take care of the rest!\n\n"
+        "Merry Christmas!\n\n"
+        "Chef Santa\n"
+        "Sleigh the Menu\n\n"
+        "Chef Santa is an automated assistant helping coordinate this dinner.\n"
+    )
+    safe = {
+        "guest": html.escape(guest),
+        "opening": html.escape(opening),
+        "when": html.escape(when),
+        "time": html.escape(serve_time),
+    }
+    html_body = f"""<!DOCTYPE html>
+<html><body style="margin:0;background:#fff6ee;color:#2a1418;font-family:Georgia,serif;">
+  <div style="max-width:560px;margin:24px auto;background:#fffaf4;border:1px solid #e7c36a;border-radius:18px;padding:32px 28px;">
+    <p style="margin:0 0 10px;color:#b42334;letter-spacing:.18em;font-size:12px;">SLEIGH THE MENU</p>
+    <h1 style="margin:0 0 18px;font-weight:500;color:#9d2436;font-size:32px;">You're invited!</h1>
+    <p style="margin:0 0 14px;">Hi {safe['guest']},</p>
+    <p style="margin:0 0 18px;line-height:1.5;">{safe['opening']}</p>
+    <p style="margin:0;color:#146b45;font-size:18px;">{safe['when']}</p>
+    <p style="margin:4px 0 18px;color:#146b45;font-size:18px;">{safe['time']}</p>
+    <p style="margin:0 0 8px;">Before I get cooking, I'd love to know:</p>
+    <ul style="margin:0 0 16px;padding-left:18px;line-height:1.6;">
+      <li>Will you be joining us?</li>
+      <li>Do you have any food allergies or dietary restrictions?</li>
+      <li>Are there any dishes you particularly love or dislike?</li>
+    </ul>
+    <p style="margin:0 0 16px;">Simply reply to this email with your preferences, and I'll take care of the rest!</p>
+    <p style="margin:0;">Merry Christmas!</p>
+    <p style="margin:12px 0 0;">Chef Santa<br>Sleigh the Menu</p>
+    <p style="color:#7a534c;font-size:13px;margin-top:18px;">Chef Santa is an automated assistant helping coordinate this dinner.</p>
+  </div>
+</body></html>"""
+    return subject, text, html_body
+
+
+def strip_reply(text: str) -> str:
+    text = (text or "").replace("\r\n", "\n")
+    text = QUOTE_RE.split(text, maxsplit=1)[0]
+    lines = []
+    for line in text.split("\n"):
+        if line.startswith(">"):
+            continue
+        if re.match(r"^--\s*$", line):
+            break
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
+def _sender_email(value: str | None) -> str:
+    return parseaddr(value or "")[1].lower()
+
+
+async def send_invitation(did: str, guest: dict, host_name: str) -> dict:
+    if dinners.mode(did) == "demo":
+        return {"error": "demo mode does not send email", "status": "blocked"}
+    if not settings.email_sending_enabled or settings.demo_only:
+        return {"error": "Email sending is turned off.", "status": "blocked"}
+    if not dinners.invites_confirmed(did):
+        return {"error": "The host has not confirmed these invitations.", "status": "blocked"}
+    token = "stm-" + secrets.token_hex(5)
+    iid = dinners.add_invitation(did, guest["id"], guest["email"], token)
+    menu = dinners.menu(did)
+    when = dinners_event_date(did) or "Christmas Day"
+    subject, text, html_body = invitation_bodies(guest["name"], host_name, when, menu["serve_time"] or "6:30 PM")
+    try:
+        result = await deliver(guest["email"], subject, text, html_body, reply_address(token))
+    except Exception as exc:  # noqa: BLE001
+        dinners.update_invitation(iid, status="failed", failure=str(exc)[:240], retries=1)
+        dinners.set_guest_status(guest["id"], "failed")
+        return {"invitation_id": iid, "status": "failed", "error": "The invitation could not be submitted."}
+    if result.get("error"):
+        dinners.update_invitation(iid, status="failed", failure=str(result.get("error"))[:240], retries=1)
+        dinners.set_guest_status(guest["id"], "failed")
+        return {"invitation_id": iid, **result, "status": "failed"}
+    dinners.update_invitation(
+        iid, status="submitted", provider_id=result.get("provider_id"), message_id=result.get("message_id"),
+        thread_id=result.get("thread_id"), submitted=time.time(),
+    )
+    dinners.set_guest_status(guest["id"], "invited")
+    return {"invitation_id": iid, "status": "submitted", "provider_id": result.get("provider_id")}
+
+
+def dinners_event_date(did: str) -> str | None:
+    row = dinners._q("SELECT event_date, host_name FROM dinners WHERE id=?", (did,))
+    return row[0][0] if row else None
+
+
+def host_name(did: str) -> str:
+    row = dinners._q("SELECT host_name FROM dinners WHERE id=?", (did,))
+    return (row[0][0] if row and row[0][0] else "")
+
+
+async def deliver(to: str, subject: str, text: str, html_body: str, reply_to: str) -> dict:
+    if not using_agentmail():
+        return {"error": "not configured: set AGENTMAIL_API_KEY in backend/.env or the process environment", "status": "blocked"}
+    return await agentmail.send_message(to, subject, text, html_body, reply_to=reply_inbox() or reply_to)
+
+
+def clarification_bodies(guest_name: str, question: str) -> tuple[str, str]:
+    from .guests import greeting_name
+
+    guest = greeting_name(guest_name)
+    asked = (question or "").strip()
+    if asked.lower().startswith("thanks"):
+        asked = asked.split(".", 1)[-1].strip() or asked
+    text = (
+        f"Hi {guest},\n\n"
+        "Thanks for getting back to me. I just have one quick question before I finish planning the menu.\n\n"
+        f"{asked}\n\n"
+        "Just reply here when you have a moment.\n\n"
+        "Merry Christmas!\n"
+        "Chef Santa\n"
+    )
+    html_body = f"""<!DOCTYPE html>
+<html><body style="margin:0;background:#fff6ee;color:#2a1418;font-family:Georgia,serif;">
+  <div style="max-width:560px;margin:24px auto;background:#fffaf4;border:1px solid #e7c36a;border-radius:18px;padding:28px;">
+    <p style="margin:0 0 10px;color:#b42334;letter-spacing:.18em;font-size:12px;">SLEIGH THE MENU</p>
+    <p>Hi {html.escape(guest)},</p>
+    <p>Thanks for getting back to me. I just have one quick question before I finish planning the menu.</p>
+    <p>{html.escape(asked)}</p>
+    <p>Just reply here when you have a moment.</p>
+    <p>Merry Christmas!<br>Chef Santa</p>
+  </div>
+</body></html>"""
+    return text, html_body
+
+
+async def send_clarification(did: str, guest: dict, question: str) -> dict:
+    limit = getattr(settings, "max_clarifications", 2)
+    if guest.get("clarification_count", 0) >= limit:
+        return {"status": "skipped", "reason": "clarification limit"}
+    token_row = next((inv for inv in dinners.invitations(did) if inv["guest_id"] == guest["id"]), None)
+    if not token_row:
+        return {"status": "skipped"}
+    asked = []
+    if token_row.get("asked_questions"):
+        try:
+            asked = json.loads(token_row["asked_questions"])
+        except json.JSONDecodeError:
+            asked = []
+    normalized = re.sub(r"\s+", " ", (question or "").strip().lower())
+    if normalized and normalized in {re.sub(r"\s+", " ", str(item).strip().lower()) for item in asked}:
+        return {"status": "skipped", "reason": "question already asked"}
+    text, html_body = clarification_bodies(guest["name"], question)
+    reply_to_id = token_row.get("last_inbound_id") or token_row.get("message_id")
+    if using_agentmail() and reply_to_id:
+        result = await agentmail.reply_message(reply_to_id, text, html_body, to=guest["email"])
+    else:
+        result = await deliver(guest["email"], "A quick question about dinner", text, html_body, reply_address(token_row["token"]))
+    if not result.get("error"):
+        asked.append(question)
+        dinners.update_invitation(token_row["id"], asked_questions=json.dumps(asked))
+        dinners._x("UPDATE guest_rows SET clarification_count=clarification_count+1 WHERE id=?", (guest["id"],))
+    return result
+
+
+def correlate(headers: dict, recipient_hint: str | None = None) -> dict | None:
+    blob = " ".join(str(headers.get(k) or "") for k in ("to", "delivered-to", "subject", "x-original-to"))
+    token_match = TOKEN_RE.search(blob)
+    if token_match:
+        found = dinners.guest_by_token(token_match.group(0).lower())
+        if found:
+            return found
+    for header in ("in-reply-to", "references"):
+        for message_id in re.findall(r"<[^>]+>|\S+", headers.get(header) or ""):
+            found = dinners.invitation_by_message(message_id.strip("<>"))
+            if found:
+                return {**found, "invitation_id": found["id"]}
+    return None
+
+
+def correlate_agentmail(message: dict) -> dict | None:
+    thread_id = message.get("thread_id") or ""
+    found = dinners.invitation_by_thread(thread_id)
+    if found:
+        return {**found, "invitation_id": found["id"]}
+    ids = []
+    if message.get("in_reply_to"):
+        ids.append(str(message["in_reply_to"]))
+    ids.extend(str(item) for item in (message.get("references") or []))
+    headers = message.get("headers") or {}
+    if isinstance(headers, dict):
+        ids.extend(re.findall(r"<[^>]+>|\S+", str(headers.get("In-Reply-To") or headers.get("in-reply-to") or "")))
+        ids.extend(re.findall(r"<[^>]+>|\S+", str(headers.get("References") or headers.get("references") or "")))
+    for message_id in ids:
+        found = dinners.invitation_by_message(message_id.strip("<>"))
+        if found:
+            return {**found, "invitation_id": found["id"]}
+    token_match = TOKEN_RE.search(str(message.get("subject") or ""))
+    if token_match:
+        found = dinners.guest_by_token(token_match.group(0).lower())
+        if found:
+            return found
+    sender = _sender_email(message.get("from") or message.get("from_"))
+    matches = dinners.invitations_for_recipient(sender) if sender else []
+    if len(matches) == 1:
+        found = matches[0]
+        return {**found, "invitation_id": found["id"]}
+    return None
+
+
+async def poll_once() -> int:
+    """Fetch recent inbox mail and process replies for open invitations. Returns newly stored replies."""
+    if not inbound_ready():
+        return 0
+    # List the inbox even when no invitation is open, so local polling can be verified.
+    if not dinners.open_invitations():
+        await agentmail.list_messages()
+        return 0
+    return await poll_agentmail()
+
+
+async def apply_reply(did: str, guest_id: str, body: str, message_id: str | None = None, received_at: float | None = None):
+    guest = next(g for g in dinners.guest_list(did) if g["id"] == guest_id)
+    if message_id and any(item["message_id"] == message_id for item in dinners.inbound_replies(did, guest_id)):
+        return False
+    if message_id:
+        dinners.store_inbound(message_id, did, guest_id, body)
+        token_row = next((inv for inv in dinners.invitations(did) if inv["guest_id"] == guest_id), None)
+        if token_row:
+            dinners.update_invitation(token_row["id"], last_inbound_id=message_id)
+    previous = guest.get("reply")
+    incoming = await extract_guest_reply(body, previous)
+    incoming.message_id = message_id
+    incoming.received_at = received_at or time.time()
+    merged = merge_reply(previous, incoming)
+    return await _commit_reply(did, guest, merged, previous, body, send_email=True)
+
+
+def _guest_clarification_needed(reply, text: str) -> bool:
+    if getattr(reply, "extraction_method", "") == "fallback":
+        return False
+    if not reply.requires_clarification or not (reply.clarification_question or "").strip():
+        return False
+    question = reply.clarification_question.lower()
+    if "should i treat" in question and "as an allergy" in question:
+        return "both enjoying and being allergic" in question
+    return True
+
+
+def _host_clarification_note(guest_name: str, reply, emailed: bool) -> str:
+    name = guest_name or "A guest"
+    if getattr(reply, "extraction_method", "") == "fallback":
+        return (
+            f"{name}'s reply could not be interpreted safely, so I have not planned the menu yet. "
+            "I kept the original reply and did not send another email. Please review that reply before I continue."
+        )
+    question = (reply.clarification_question or "one detail is still unclear").rstrip(".")
+    if emailed:
+        return (
+            f"{name} still needs to clarify one detail before I can plan the menu: {question}. "
+            "I emailed them and I'm waiting for a clearer reply."
+        )
+    return (
+        f"{name} still needs to clarify one detail before I can plan the menu: {question}. "
+        "No new email was sent. Tell me if you want me to ask them, or wait if a question is already outstanding."
+    )
+
+
+async def _commit_reply(did: str, guest: dict, merged, previous, body: str, send_email: bool, wait_for_plan: bool | None = None):
+    guest_id = guest["id"]
+    dinners.save_reply(guest_id, merged.model_dump(), merged.attendance)
+    dinners.bump_revision(did)
+    note = _hq_note(guest["name"] or "A guest", merged, previous)
+    if note:
+        dinners.post_hq(did, "communicator", note)
+    dinners.emit(did, "guests.updated", {"guests": dinners.guest_list(did)})
+    guest_followup = _guest_clarification_needed(merged, body)
+    host_review = bool(merged.requires_clarification or merged.extraction_method == "fallback")
+    if guest_followup or host_review:
+        dinners.set_guest_status(guest_id, "needs_clarification")
+        dinners.set_workflow(did, "awaiting_clarification")
+        dinners.set_status(did, "Waiting for a clearer guest reply")
+        emailed = False
+        if guest_followup and send_email and guest.get("clarification_count", 0) < getattr(settings, "max_clarifications", 2):
+            if dinners.mode(did) != "demo" and not settings.mock_llm and settings.email_sending_enabled:
+                result = await send_clarification(
+                    did,
+                    {**guest, "clarification_count": guest.get("clarification_count", 0)},
+                    merged.clarification_question,
+                )
+                emailed = not result.get("error") and result.get("status") != "skipped"
+        dinners.add_chat(did, "assistant", "Chef Santa", _host_clarification_note(guest.get("name") or "A guest", merged, emailed))
+        return
+    guests = dinners.guest_list(did)
+    replied = sum(1 for g in guests if g["status"] == "replied" or g["attendance"] == "declined")
+    pending = [g for g in guests if g["status"] not in {"replied"} and g["attendance"] != "declined"]
+    unresolved = [g for g in guests if (g.get("reply") or {}).get("requires_clarification")]
+    if guests and not pending and not unresolved:
+        from .dietary import menu_conflicts
+        from . import runner
+        dishes = [course["dish"] for course in dinners.menu(did)["courses"] if course.get("dish")]
+        dessert = [course["dish"] for course in dinners.menu(did)["courses"] if course.get("course") == "dessert" and course.get("dish")]
+        conflicts = menu_conflicts(guests, dishes, dessert) if dishes else []
+        if dishes and not conflicts:
+            from .complete import cart_ready, maybe_complete
+            if cart_ready(did):
+                maybe_complete(did)
+            else:
+                dinners.set_workflow(did, "finding_groceries")
+                count = dinners.diner_count(did) or len(guests)
+                dinners.set_status(did, f"Menu set for {count} diner{'s' if count != 1 else ''}")
+            return True
+        if conflicts:
+            dinners.clear_courses(did)
+            dinners.clear_cart(did)
+        if dinners.workflow(did) in {"preparing_menu", "finding_groceries", "dinner_ready"} or runner.is_running(did):
+            dinners.set_status(did, "Preparing the menu")
+            return True
+        dinners.set_workflow(did, "preparing_menu")
+        dinners.set_status(did, "Preparing the menu")
+        snap = dinners.authoritative_state(did)
+        wait = settings.mock_llm if wait_for_plan is None else wait_for_plan
+        await runner.submit(
+            did,
+            "All invited guests have replied. Plan the Christmas menu from the authoritative dinner state. "
+            f"Diners: {snap.get('diner_count')}. Cuisine: {snap.get('cuisine')}. Budget: {snap.get('budget')}. "
+            f"Confirmed allergies: {snap.get('confirmed_allergies')}. Preferences: {snap.get('guest_preferences')}.",
+            wait=wait,
+        )
+    elif replied:
+        dinners.set_workflow(did, "reviewing_preferences")
+        dinners.set_status(did, f"{replied} of {len(guests)} guests replied")
+    return True
+
+
+async def reprocess_stored_reply(did: str, guest_id: str, send_email: bool = False, wait_for_plan: bool = True):
+    """Re-extract a stored guest reply. Does not delete the reply, invitation, or email thread."""
+    guest = next(g for g in dinners.guest_list(did) if g["id"] == guest_id)
+    replies = dinners.inbound_replies(did, guest_id)
+    if not replies:
+        return False
+    latest = replies[-1]
+    incoming = await extract_guest_reply(latest["body"], None)
+    incoming.message_id = latest["message_id"]
+    incoming.received_at = latest["received"]
+    return await _commit_reply(
+        did,
+        guest,
+        incoming,
+        None,
+        latest["body"],
+        send_email=send_email,
+        wait_for_plan=wait_for_plan,
+    )
+
+
+def _as_reply(reply):
+    if reply is None:
+        return None
+    if hasattr(reply, "allergies"):
+        return reply
+    from .dietary import GuestReply
+    return GuestReply.model_validate(reply)
+
+
+def _summary(name: str, reply) -> str:
+    reply = _as_reply(reply)
+    bits = [f"{name} replied."]
+    if reply.attendance == "declined":
+        bits.append("They can't make it.")
+    elif reply.attendance == "attending":
+        bits.append("They're coming.")
+    if getattr(reply, "diet", None) and reply.diet not in {"unknown", "none"}:
+        bits.append("Diet: " + reply.diet.replace("_", "-") + ".")
+    elif reply.dietary_restrictions:
+        bits.append("Diet: " + ", ".join(reply.dietary_restrictions) + ".")
+    if reply.allergies:
+        bits.append("Allergy: " + ", ".join(
+            f"{a.ingredient} ({a.severity})" if a.severity and a.severity != "unspecified" else a.ingredient
+            for a in reply.allergies
+        ) + ".")
+    if reply.intolerances:
+        bits.append("Intolerance: " + ", ".join(reply.intolerances) + ".")
+    if reply.requires_clarification:
+        bits.append("This reply needs a clearer answer.")
+    return " ".join(bits)
+
+
+def _hq_note(name: str, reply, previous) -> str | None:
+    note = _summary(name, reply)
+    if not previous:
+        return note
+    earlier = _summary(name, previous)
+    if note == earlier:
+        return None
+    current = _as_reply(reply)
+    prior = _as_reply(previous)
+    updates = []
+    prior_sev = {a.ingredient: a.severity for a in prior.allergies}
+    for allergy in current.allergies:
+        if allergy.severity and allergy.severity != "unspecified" and prior_sev.get(allergy.ingredient) != allergy.severity:
+            updates.append(f"the {allergy.ingredient} allergy is {allergy.severity}")
+    denied = [item for item in current.explicitly_denied_allergies if item not in (prior.explicitly_denied_allergies or [])]
+    if denied:
+        updates.append("no " + ", ".join(denied) + " allergy")
+    if current.diet != prior.diet and current.diet not in {"unknown", "none"}:
+        updates.append("diet is " + current.diet.replace("_", "-"))
+    if updates:
+        return f"{name} confirmed " + "; ".join(updates) + "."
+    return note
+
+
+async def _poll_loop():
+    while True:
+        try:
+            if settings.mail_poll and inbound_ready() and not agentmail.mock_mode():
+                async with _poll_lock:
+                    stored = await poll_once()
+                print(f"mail poll ok stored={stored} interval={settings.mail_poll_seconds}", flush=True)
+        except ToolNotConfigured:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            # Keep the loop alive; the next interval retries. Do not print secrets.
+            print(f"mail poll failed: {type(exc).__name__}", flush=True)
+        await asyncio.sleep(max(5.0, float(settings.mail_poll_seconds)))
+
+
+async def poll_agentmail() -> int:
+    stored = 0
+    for item in await agentmail.list_messages():
+        mid = item.get("message_id") or ""
+        if not mid or dinners.mail_seen(mid):
+            continue
+        labels = {str(label).lower() for label in (item.get("labels") or [])}
+        if "sent" in labels:
+            dinners.mark_mail(mid, None)
+            continue
+        if await ingest_agentmail(item):
+            stored += 1
+    return stored
+
+
+async def ingest_agentmail(message: dict) -> bool:
+    mid = message.get("message_id") or message.get("id") or ""
+    if not mid or dinners.mail_seen(mid):
+        return False
+    if not agentmail.mock_mode() and not (message.get("extracted_text") or message.get("text")):
+        try:
+            message = await agentmail.get_message(mid)
+        except Exception:  # noqa: BLE001
+            message = message
+    body = (message.get("extracted_text") or "").strip() or strip_reply(message.get("text") or "")
+    if not body:
+        # A list preview is truncated. Do not treat it as the guest's full reply.
+        return False
+    sender = _sender_email(message.get("from") or message.get("from_"))
+    matched = correlate_agentmail(message)
+    if not matched:
+        dinners.mark_mail(mid, None)
+        dinners.quarantine(mid, "could not match invitation")
+        return False
+    if sender and sender != matched["recipient"]:
+        dinners.mark_mail(mid, matched["dinner_id"])
+        dinners.quarantine(mid, "sender did not match the invited guest")
+        return False
+    subject = message.get("subject") or ""
+    if AUTO_RE.search(subject + " " + body):
+        dinners.mark_mail(mid, matched["dinner_id"])
+        dinners.post_hq(matched["dinner_id"], "communicator", "An automatic reply arrived and was not treated as a guest response.")
+        return False
+    if not body:
+        dinners.mark_mail(mid, matched["dinner_id"])
+        return False
+    dinners.mark_mail(mid, matched["dinner_id"])
+    await apply_reply(matched["dinner_id"], matched["guest_id"], body, message_id=mid)
+    return True
+
+
+async def ingest_webhook(event: dict) -> bool:
+    event_id = event.get("event_id") or ""
+    if event_id and dinners.mail_seen(f"event:{event_id}"):
+        return False
+    if event.get("event_type") != "message.received":
+        if event_id:
+            dinners.mark_mail(f"event:{event_id}", None)
+        return False
+    message = event.get("message") or {}
+    stored = await ingest_agentmail(message)
+    if event_id:
+        matched = correlate_agentmail(message)
+        dinners.mark_mail(f"event:{event_id}", matched["dinner_id"] if matched else None)
+    return stored
+
+
+def start_poller():
+    global _poll_task
+    if not settings.mail_poll:
+        return
+    if _poll_task is None or _poll_task.done():
+        _poll_task = asyncio.create_task(_poll_loop())

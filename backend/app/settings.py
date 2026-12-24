@@ -1,28 +1,49 @@
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_BACKEND = Path(__file__).resolve().parents[1]
+_ROOT = _BACKEND.parent
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=None, extra="ignore")
+    # Load a local, gitignored .env. Process environment wins over the file.
+    model_config = SettingsConfigDict(
+        env_file=(_BACKEND / ".env", _ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     xai_api_key: str | None = None
     xai_base_url: str = "https://api.x.ai/v1"
-    xai_model: str = "grok-4.7"  # override with XAI_MODEL
+    xai_model: str = "grok-4.7"
     db_path: str = "sessions.db"
-    # frontend dev origin: python3 -m http.server 4173
-    cors_origins: str = "http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173,http://localhost:3000"
-    max_tool_rounds: int = 10
+    cors_origins: str = "http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173,http://localhost:3000,http://localhost:8000,http://127.0.0.1:8000"
+    max_tool_rounds: int = 12
+    max_model_calls_per_dinner: int = 40
+    max_guests: int = 8
 
-    # Mock mode: scripted run, no API key needed (MOCK_LLM=1)
     mock_llm: bool = False
-    mock_delay: float = 0.6  # seconds between scripted steps (set 0 in tests)
+    mock_delay: float = 0.6
 
-    # connector keys (all optional; tools return a "not configured" error if missing)
-    gmail_access_token: str | None = None
-    gmail_refresh_token: str | None = None
-    google_client_id: str | None = None
-    google_client_secret: str | None = None
-    sendgrid_from_email: str | None = None
-    sendgrid_api_key: str | None = None
+    agentmail_api_key: str | None = None
+    agentmail_inbox_id: str | None = None
+    agentmail_username: str = "chefsanta"
+    agentmail_display_name: str = "Chef Santa"
+    agentmail_webhook_secret: str | None = None
+    agentmail_mock: bool = False
+
+    email_sending_enabled: bool = True
+    live_mode_enabled: bool = True
+    demo_only: bool = False
+    mail_poll: bool = True
+    mail_poll_seconds: float = 20
+    session_secret: str | None = None
+    public_base_url: str | None = None
+    retention_days: int = 30
+    daily_live_dinners: int = 40
+    daily_email_sends: int = 80
+    max_clarifications: int = 2
 
 
 settings = Settings()

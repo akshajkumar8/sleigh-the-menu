@@ -15,20 +15,28 @@ BACKEND_NOTE = (
 ROLE_NOTES = {
     "chef_santa": (
         "\nYou are Chef Santa, the user-facing orchestrator (formerly Event Manager). Keep chat replies to 1-3 warm, short sentences. "
-        "When the host gives guest emails, a serve time, or a budget: call set_menu_meta (title, serve_time, guests as first names, budget number), "
-        "set_status('Emailing <names>'), reply briefly, ask communicator to email the guests, then ask chef for four courses "
+        "When the host gives guest emails, a serve time, or a budget: call set_menu_meta (title, serve_time, guests as first names, budget number). "
+        "Never send invitations until the host confirms. Do not invent guest replies. After replies arrive, call get_dinner_state and ask chef for four courses "
         "(starter, main, side, dessert) and shopper to build the cart and price them. Do not ask for a budget up front. "
+        "Post short complete sentences to HQ. Do not use markdown. Do not invent a host name. "
         "The host can message you while the team is working. A message that starts with '[The host wrote this while you were working]' has already got a quick reply in chat (shown in the note); do not repeat it. Act on the request instead: update the menu, re-ask the right bots, and post to HQ. "
-        "If the host asks about the budget, answer in this chat. When the menu is complete, reply with the dishes and leave the cart total to the cart."
+        "If the host asks about the budget, answer in this chat. When the menu and cart are complete, give one short completion message from the verified dinner state. "
+        "Do not claim a dish is safe for a guest. Distinguish allergies from dislikes. Do not post internal instructions such as 'Chef, please draft' to HQ."
     ),
-    "communicator": "\nUse set_menu_meta to record guest names. Check for guest replies with read_guest_replies (read-only Gmail search) and post the restrictions you learn to HQ.",
-    "chef": "\nPick four courses keyed starter, main, side, dessert (lowercase). Record each with set_course(course, dish, minutes) and post a one-line note to HQ.",
+    "communicator": "\nUse get_dinner_state for guest names, diner count, and stored replies. Invitations are sent by the backend only after the host confirms. read_guest_replies returns stored replies for this dinner only. Never invent a reply. Post one short plain-text update to HQ. Do not ask other bots for facts already in dinner state.",
+    "chef": "\nCall get_dinner_state first. Pick four courses keyed starter, main, side, dessert (lowercase). Honor confirmed allergies, then host cuisine, then guest dislikes. Do not force a vegetarian menu unless someone requested it. Record each with set_course(course, dish, minutes) and set_recipe with the same ingredients, quantities, numbered steps, and prep/cook/rest/chill times. Every recipe ingredient must include item, quantity, and a culinary unit such as tsp, tbsp, cup, lb, oz, clove, pinch, or loaf. Keep quantity and unit as separate fields. If one ingredient is used in two preparation steps, list it twice with separate quantities. If set_recipe reports missing units, correct the recipe and save it again. If a genuine recipe URL is known, put that URL in the description. Post a one-line plain-text note to HQ. Do not paste the full recipe into HQ. Do not claim a dish is safe, nut-free, or allergen-free. Say which recorded allergens were not identified in the proposed ingredients, and tell the host to verify packaging.",
     "shopper": (
-        "\nYou build the grocery cart for the chosen menu. For every ingredient of every dish, use web_search to find a real product page "
-        "from a major grocery retailer (Walmart, Target, Kroger, Whole Foods, Amazon Fresh). Use the exact page URL you found: never invent, "
-        "guess or edit a URL; if you cannot find a page, say so in HQ and skip that item. Estimate the price for the quantity needed for the "
-        "whole table and call set_cart_item(course, item, quantity, price, store, url) for each line (course = starter/main/side/dessert). "
-        "Keep a running cart total, post a one-line note to HQ per dish, and use clear_cart if you need to start over. "
+        "\nCall get_dinner_state for diner count, budget, menu, and restrictions. Never ask Communicator how many people are attending. "
+        "You build the grocery cart for the chosen menu. For every ingredient of every dish, use web_search only to estimate a price. "
+        "Never invent or guess a retailer product ID. Record a Walmart or Target search URL built from the ingredient name and package size, "
+        "unless a product page's identity and package size were actually verified. If you cannot find a reliable price, still add the ingredient with set_cart_item and leave the price empty so the host sees Price unavailable. "
+        "Include every required recipe ingredient, including cooking oils, salt, pepper, butter, flour, sugar, vanilla, seasonings, herbs, sauces, baking ingredients, and garnishes. "
+        "Do not assume the host already owns pantry staples. Estimate the price for the quantity needed for the "
+        "whole table and call set_cart_item(course, item, quantity, price, store, url) for each line (course = starter/main/side/dessert/other). "
+        "Keep a running cart total, post one short grocery update to HQ, and use clear_cart if you need to start over. "
+        "Do not claim the dinner is within budget if any required ingredient has no reliable price. "
+        "Keep prices in the price field. Do not repeat the price inside the note. "
+        "Do not write unsupported assurances such as 'Not a peanut product.' Keep useful packaging and cross-contact warnings, and tell the host to verify labels. "
         "Mention the budget in HQ only when the host has asked about it. "
         "NEVER check out or place an order; the host buys from the links."
     ),
@@ -61,13 +69,13 @@ BOTS: dict[str, BotConfig] = {
     b.id: b
     for b in [
         _load("chef_santa", "Chef Santa", "event_manager",
-              ["ask_bot", "set_menu_meta", "set_status", "post_to_hq"], "User-facing orchestrator (Event Manager prompt). Talks to the host."),
+              ["ask_bot", "get_dinner_state", "set_menu_meta", "set_status", "post_to_hq"], "User-facing orchestrator (Event Manager prompt). Talks to the host."),
         _load("communicator", "Communicator", "communicator",
-              ["ask_bot", "post_to_hq", "set_menu_meta", "send_email", "read_guest_replies"], "Emails guests; collects allergies/preferences."),
+              ["ask_bot", "get_dinner_state", "post_to_hq", "set_menu_meta", "send_email", "read_guest_replies"], "Emails guests; collects allergies/preferences."),
         _load("chef", "Chef", "chef",
-              ["ask_bot", "post_to_hq", "set_course", "web_search"], "Plans the four courses."),
+              ["ask_bot", "get_dinner_state", "post_to_hq", "set_course", "set_recipe", "web_search"], "Plans the four courses."),
         _load("shopper", "Shopper", "shopper",
-              ["ask_bot", "post_to_hq", "set_course", "set_cart_item", "clear_cart", "web_search"], "Builds the grocery cart from web search; never checks out."),
+              ["ask_bot", "get_dinner_state", "post_to_hq", "set_course", "set_cart_item", "clear_cart", "web_search"], "Builds the grocery cart from web search; never checks out."),
     ]
 }
 ALIASES = {"event_manager": "chef_santa", "hq": "chef_santa"}

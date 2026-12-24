@@ -7,6 +7,7 @@ from typing import AsyncIterator
 from openai import AsyncOpenAI
 
 from bots import BOTS
+from .retry import call_with_retry
 from .settings import settings
 from .tools import run_tool, tool_specs
 
@@ -20,7 +21,7 @@ class NoApiKey(Exception):
 def client() -> AsyncOpenAI:
     global _client
     if not settings.xai_api_key:
-        raise NoApiKey("XAI_API_KEY is not set. Run from backend/: op run --environment x4hvze4kflto5e535y6q5wg7uu --env-file=.env.example -- uvicorn app.main:app --port 8000 (or set MOCK_LLM=1)")
+        raise NoApiKey("XAI_API_KEY is not set. Put it in backend/.env or the process environment, or start with MOCK_LLM=1 for the demonstration.")
     if _client is None:
         _client = AsyncOpenAI(api_key=settings.xai_api_key, base_url=settings.xai_base_url)
     return _client
@@ -37,11 +38,18 @@ async def run_events(bot_id: str, items: list[dict], ctx: dict | None = None) ->
     bot = BOTS[bot_id]
     ctx = {**(ctx or {}), "bot_id": bot_id}
     specs = tool_specs(bot.tools)
+    instructions = bot.prompt
+    if ctx.get("dinner_id"):
+        from . import dinners
+        instructions += "\n\nAuthoritative dinner state:\n" + dinners.summary(ctx["dinner_id"])
     try:
         c = client()
         for _ in range(settings.max_tool_rounds):
-            stream = await c.responses.create(model=bot.model or settings.xai_model, instructions=bot.prompt,
-                                              input=items, tools=specs, stream=True, store=False)
+            stream = await call_with_retry(
+                lambda: c.responses.create(model=bot.model or settings.xai_model, instructions=instructions,
+                                           input=items, tools=specs, stream=True, store=False),
+                label=f"{bot_id}.responses",
+            )
             text, calls = "", []
             async for ev in stream:
                 if ev.type == "response.output_text.delta":

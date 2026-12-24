@@ -1,12 +1,9 @@
 """Tool registry. Each tool = Python function + JSON schema. Add a tool with @tool(...)."""
 from __future__ import annotations
 
-import base64
 import json
 import re
-import time
 from dataclasses import dataclass
-from html import unescape
 from typing import Any, Callable
 
 import httpx
@@ -44,9 +41,9 @@ def tool(name: str, description: str, parameters: dict):
 
 def _require(value: str | None, env: str):
     if not value:
-        raise ToolNotConfigured(f"not configured: set {env} in the 1Password Environment x4hvze4kflto5e535y6q5wg7uu")
+        raise ToolNotConfigured(f"not configured: set {env} in backend/.env or the process environment")
     if value.strip().lower().startswith("mock-"):
-        raise ToolNotConfigured(f"placeholder key: {env} still holds a mock value; fill in the real key in the 1Password Environment x4hvze4kflto5e535y6q5wg7uu")
+        raise ToolNotConfigured(f"placeholder key: {env} still holds a mock value; set the real key in backend/.env or the process environment")
     return value
 
 
@@ -80,17 +77,93 @@ async def run_tool(name: str, args: dict, ctx: dict) -> str:
 @tool("post_to_hq", "Post a short (1-2 sentence) update to the Dinner Elf HQ feed. Your bot name is added automatically.",
       {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
 def post_to_hq(ctx: dict, text: str):
-    dinners.post_hq(_did(ctx), ctx["bot_id"], text)
+    clean = _complete_hq(text)
+    if re.search(r"\b(please draft|please retry|please price|shopper, please|chef, please)\b", clean, re.I):
+        return {"ok": True, "skipped": "internal orchestration is not posted to HQ"}
+    if re.search(r"\bsafe for\b", clean, re.I):
+        clean = re.sub(r"Safe for [^.]+\.", "The proposed recipe excludes the recorded allergens. Please verify ingredients and packaging before serving.", clean, flags=re.I)
+    dinners.post_hq(_did(ctx), ctx["bot_id"], clean)
     ctx["hq_posted"] = True
     return {"ok": True}
+
+
+def _complete_hq(text: str, limit: int = 420) -> str:
+    clean = re.sub(r"[*_`#]+", "", text or "").strip()
+    clean = re.sub(r"\n{3,}", "\n\n", clean)
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit]
+    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    if end >= 80:
+        return cut[: end + 1]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > 40 else cut).rstrip() + "."
 
 
 @tool("set_course", "Set or update one course on the menu card. Only pass fields you know; others are kept. cost = USD for the whole table.",
       {"type": "object", "properties": {"course": {"type": "string", "enum": dinners.COURSES}, "dish": {"type": "string"},
                                         "minutes": {"type": "integer"}, "cost": {"type": "number"}}, "required": ["course"]})
 def set_course(ctx: dict, course: str, dish: str | None = None, minutes: int | None = None, cost: float | None = None):
-    m = dinners.set_course(_did(ctx), course, dish, minutes, cost)
+    did = _did(ctx)
+    if ctx.get("revision") and dinners.revision(did) != ctx["revision"]:
+        return {"error": "Dinner state changed. Call get_dinner_state and revise the menu before saving it."}
+    if dish:
+        from .dietary import menu_conflicts
+        dessert = [dish] if str(course).strip().lower() == "dessert" else []
+        flags = menu_conflicts(dinners.guest_list(did), [dish], dessert)
+        if flags:
+            return {"error": "This dish conflicts with confirmed guest requirements: " + ", ".join(flags)}
+    m = dinners.set_course(did, course, dish, minutes, cost)
     return {"ok": True, "total": m["total"], "remaining": m["remaining"]}
+
+
+@tool("set_recipe", "Save the structured recipe for one course. Every ingredient needs item, quantity, and unit. Keep quantity and unit separate. If the same ingredient is used in two steps, list it twice. Include prep, cook, rest, and chill minutes.",
+      {"type": "object", "properties": {
+          "course": {"type": "string", "enum": dinners.COURSES},
+          "dish": {"type": "string"},
+          "description": {"type": "string"},
+          "servings": {"type": "integer"},
+          "prep_minutes": {"type": "integer"},
+          "cook_minutes": {"type": "integer"},
+          "rest_minutes": {"type": "integer"},
+          "chill_minutes": {"type": "integer"},
+          "ingredients": {"type": "array", "items": {"type": "object", "properties": {
+              "item": {"type": "string"},
+              "name": {"type": "string"},
+              "quantity": {"type": ["string", "number"], "description": "numeric amount, e.g. 0.75 or 2"},
+              "unit": {"type": "string", "description": "culinary unit such as tsp, tbsp, cup, lb, oz, clove, pinch, or loaf"},
+              "notes": {"type": "string", "description": "optional preparation, e.g. minced or freshly ground"},
+          }, "required": ["quantity", "unit"]}},
+          "steps": {"type": "array", "items": {"type": "string"}},
+          "dietary_notes": {"type": "array", "items": {"type": "string"}},
+      }, "required": ["course", "dish", "ingredients", "steps"]})
+def set_recipe(ctx: dict, course: str, dish: str, ingredients: list, steps: list, description: str | None = None,
+               servings: int | None = None, prep_minutes: int | None = None, cook_minutes: int | None = None,
+               rest_minutes: int | None = None, chill_minutes: int | None = None, dietary_notes: list | None = None):
+    from .recipes import recipe_payload, validate_recipe
+    did = _did(ctx)
+    notes = dietary_notes or [
+        "No listed allergen was identified in the proposed ingredients.",
+        "The proposed recipe excludes the recorded allergens. Please verify ingredients and packaging before serving.",
+    ]
+    cleaned = []
+    for note in notes:
+        text = str(note)
+        if re.search(r"\bsafe for\b", text, re.I):
+            text = "The proposed recipe excludes the recorded allergens. Please verify ingredients and packaging before serving."
+        cleaned.append(text)
+    recipe = recipe_payload(
+        str(course).strip().lower(), dish, description=description or "", servings=servings or dinners.diner_count(did) or 2,
+        prep_minutes=prep_minutes, cook_minutes=cook_minutes, rest_minutes=rest_minutes, chill_minutes=chill_minutes,
+        ingredients=ingredients, steps=steps, dietary_notes=cleaned,
+    )
+    issues = validate_recipe(recipe)
+    if issues:
+        return {"error": "Recipe is missing measurement units. Call set_recipe again with quantity and unit for every ingredient. " + "; ".join(issues)}
+    dinners.set_recipe(did, recipe)
+    if prep_minutes or cook_minutes:
+        dinners.set_course(did, course, dish=dish, minutes=(prep_minutes or 0) + (cook_minutes or 0))
+    return {"ok": True, "course": course, "time_label": recipe["time_label"]}
 
 
 @tool("set_menu_meta", "Set menu title, serve time (e.g. '6:30 PM'), guest first names, and total budget in USD. Pass only what you know.",
@@ -101,23 +174,30 @@ def set_menu_meta(ctx: dict, title: str | None = None, serve_time: str | None = 
     return {"ok": True, "total": m["total"], "remaining": m["remaining"]}
 
 
+@tool("get_dinner_state", "Read the authoritative dinner facts: diner count, budget, cuisine, allergies, workflow, menu, and cart. Use this instead of asking another bot.",
+      {"type": "object", "properties": {}})
+def get_dinner_state(ctx: dict):
+    return dinners.authoritative_state(_did(ctx))
+
+
 @tool("set_status", "Set the short status pill text, e.g. 'Waiting on the wish list' or 'Emailing Maya, Theo'.",
       {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
 def set_status(ctx: dict, text: str):
-    dinners.set_status(_did(ctx), text)
-    return {"ok": True}
+    did = _did(ctx)
+    dinners.set_status(did, text)
+    return {"ok": True, "status": dinners.public_status(did)}
 
 
-@tool("set_cart_item", "Add or update one grocery line in the shared cart (matched by course + item name). price = estimated USD for this whole line (quantity included). url must be the exact product page URL found by web search; never invent URLs. Never checks out.",
+@tool("set_cart_item", "Add or update one grocery line in the shared cart (matched by item name). price = estimated USD for this whole line (quantity included). Use price 0 only when the item is free; if no reliable price exists, omit price and the line will show Price unavailable. Never invent a retailer product ID. Prefer a Walmart or Target search URL from the ingredient name and package size unless a product page's identity and package size were verified. Never checks out. Include every required ingredient, including salt, pepper, oils, butter, flour, sugar, vanilla, herbs, and garnishes. Do not assume the host already owns pantry staples.",
       {"type": "object", "properties": {"course": {"type": "string", "enum": dinners.CART_COURSES, "description": "which dish the ingredient is for, or other"},
                                         "item": {"type": "string"}, "quantity": {"type": "string", "description": "e.g. '2 cans (15 oz)'"},
                                         "price": {"type": "number"}, "store": {"type": "string", "description": "retailer, e.g. Target"},
                                         "url": {"type": "string"}, "note": {"type": "string"}},
-       "required": ["course", "item", "quantity", "price", "url"]})
-def set_cart_item(ctx: dict, course: str, item: str, quantity, price: float, store: str | None = None, url: str | None = None, note: str | None = None):
+       "required": ["course", "item", "quantity"]})
+def set_cart_item(ctx: dict, course: str, item: str, quantity, price: float | None = None, store: str | None = None, url: str | None = None, note: str | None = None):
     c = dinners.set_cart_item(_did(ctx), course, item, quantity, price, store, url, note)
     m = dinners.menu(ctx["dinner_id"])
-    return {"ok": True, "cart_total": c["total"], "remaining": m["remaining"]}
+    return {"ok": True, "cart_total": c["total"], "remaining": m["remaining"], "unpriced_count": c["unpriced_count"]}
 
 
 @tool("clear_cart", "Remove all cart lines (or only the lines for one course).",
@@ -140,11 +220,11 @@ async def ask_bot(ctx: dict, bot_id: str, question: str):
     if target == ctx.get("bot_id"):
         return {"error": "a bot cannot ask itself"}
     did = ctx.get("dinner_id")
-    if did and ctx.get("bot_id") != "chef_santa":  # Chef Santa's handoffs show in chat; bot-to-bot ones go to HQ
-        dinners.post_hq(did, ctx["bot_id"], f"Asking {BOTS[target].name}: {question[:200]}")
-    res = await run_bot_once(target, question, ctx)
+    facts = dinners.summary(did) if did else ""
+    prompt = question if not facts else f"{question}\n\nUse these authoritative dinner facts. Do not ask another bot for them.\n{facts}"
+    res = await run_bot_once(target, prompt, ctx)
     if did and not res.get("error") and not res.get("posted_to_hq") and res.get("answer"):
-        dinners.post_hq(did, target, res["answer"][:400])
+        dinners.post_hq(did, target, _complete_hq(res["answer"]))
     return res
 
 
@@ -157,178 +237,44 @@ def _real(value: str | None) -> bool:
     return bool(value) and not value.strip().lower().startswith("mock-")
 
 
-_gmail_cache: dict = {"token": None, "exp": 0.0}
-GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
-ENV_NAME = "the 1Password Environment x4hvze4kflto5e535y6q5wg7uu"
-
-
-class GmailError(Exception):
-    """A Gmail/Google failure with everything the bot (and the HQ feed) needs to understand it."""
-
-    def __init__(self, hq: str, status: int | None = None, google_message: str | None = None, google_status: str | None = None):
-        super().__init__(hq)
-        self.hq, self.status, self.google_message, self.google_status = hq, status, google_message, google_status
-
-    def as_result(self) -> dict:
-        out = {"error": self.hq}
-        if self.status is not None:
-            out["http_status"] = self.status
-        if self.google_message:
-            out["google_message"] = self.google_message
-        if self.google_status:
-            out["google_status"] = self.google_status
-        return out
-
-
-def _google_error(r: httpx.Response) -> tuple[str | None, str | None]:
-    """(message, status) from Google's {"error": {"code", "message", "status"}} or OAuth's {"error", "error_description"} body."""
-    try:
-        e = r.json().get("error")
-    except Exception:  # noqa: BLE001
-        return (r.text[:300] or None), None
-    if isinstance(e, dict):
-        return e.get("message"), e.get("status")
-    if isinstance(e, str):
-        return (r.json().get("error_description") or e), e
-    return (r.text[:300] or None), None
-
-
-def _has_refresh_setup() -> bool:
-    s = settings
-    return _real(s.gmail_refresh_token) and _real(s.google_client_id) and _real(s.google_client_secret)
-
-
-async def _gmail_token(force_refresh: bool = False) -> str:
-    """Access token: refresh-token flow if GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET are all real,
-    else GMAIL_ACCESS_TOKEN. Placeholder (mock-...) values count as not configured."""
-    s = settings
-    if _has_refresh_setup():
-        if not force_refresh and _gmail_cache["token"] and _gmail_cache["exp"] > time.time() + 60:
-            return _gmail_cache["token"]
-        async with _client() as c:
-            r = await c.post("https://oauth2.googleapis.com/token", data={
-                "grant_type": "refresh_token", "refresh_token": s.gmail_refresh_token,
-                "client_id": s.google_client_id, "client_secret": s.google_client_secret})
-        if r.status_code != 200:
-            msg, gstatus = _google_error(r)
-            raise GmailError(f"Gmail refresh token rejected (HTTP {r.status_code}{', ' + gstatus if gstatus else ''}): re-run scripts/get_gmail_refresh_token.py and update GMAIL_REFRESH_TOKEN",
-                             r.status_code, msg, gstatus)
-        d = r.json()
-        _gmail_cache.update(token=d["access_token"], exp=time.time() + int(d.get("expires_in", 3600)))
-        return d["access_token"]
-    if _real(s.gmail_access_token):
-        return s.gmail_access_token
-    if any(v and v.strip().lower().startswith("mock-") for v in (s.gmail_refresh_token, s.google_client_id, s.google_client_secret, s.gmail_access_token)):
-        raise ToolNotConfigured(f"placeholder key: Gmail credentials still hold mock values; fill in GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (or GMAIL_ACCESS_TOKEN) in {ENV_NAME}")
-    raise ToolNotConfigured(f"not configured: set GMAIL_REFRESH_TOKEN + GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET (or GMAIL_ACCESS_TOKEN) in {ENV_NAME}")
-
-
-def _gmail_http_error(r: httpx.Response) -> GmailError:
-    msg, gstatus = _google_error(r)
-    code = r.status_code
-    if code == 401:
-        if _has_refresh_setup():
-            hq = "Gmail rejected the refreshed access token (HTTP 401). Check GOOGLE_CLIENT_ID/SECRET and GMAIL_REFRESH_TOKEN."
-        else:
-            hq = "Gmail access expired (HTTP 401). Add GMAIL_REFRESH_TOKEN to the 1Password Environment (python scripts/get_gmail_refresh_token.py) and restart the backend."
-    elif code == 403:
-        hq = "Gmail refused access (HTTP 403). Enable the Gmail API in Google Cloud and make sure the token has the gmail.readonly scope."
-    elif code == 429:
-        hq = "Gmail is rate limiting us (HTTP 429). Try again in a minute."
-    else:
-        hq = f"Gmail request failed (HTTP {code})."
-    return GmailError(hq, code, msg, gstatus)
-
-
-def _decode_b64url(data: str) -> str:
-    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
-
-
-def _html_to_text(html: str) -> str:
-    html = re.sub(r"(?is)<(script|style).*?</\1>", " ", html)
-    html = re.sub(r"(?i)<br\s*/?>|</p>|</div>", "\n", html)
-    return re.sub(r"[ \t]+", " ", unescape(re.sub(r"<[^>]+>", " ", html))).strip()
-
-
-def _find_part(payload: dict, mime: str) -> str:
-    data = (payload.get("body") or {}).get("data")
-    if data and (payload.get("mimeType") or "").lower().startswith(mime):
-        return _decode_b64url(data)
-    for part in payload.get("parts") or []:
-        t = _find_part(part, mime)
-        if t:
-            return t
-    return ""
-
-
-def _body_text(payload: dict) -> str:
-    """Message body: first text/plain part (base64url), else the text/html part with tags stripped, else empty."""
-    return _find_part(payload, "text/plain") or _html_to_text(_find_part(payload, "text/html"))
-
-
-async def _gmail_get(c: httpx.AsyncClient, url: str, params: dict | None = None) -> httpx.Response:
-    """GET with the Bearer token. On a 401 with the refresh flow configured, refresh once and retry."""
-    token = await _gmail_token()
-    r = await c.get(url, params=params, headers={"Authorization": f"Bearer {token}"})
-    if r.status_code == 401 and _has_refresh_setup():
-        token = await _gmail_token(force_refresh=True)
-        r = await c.get(url, params=params, headers={"Authorization": f"Bearer {token}"})
-    return r
-
-
 def _tell_hq(ctx: dict, text: str):
     if ctx.get("dinner_id"):
         dinners.post_hq(ctx["dinner_id"], ctx.get("bot_id") or "communicator", text)
         ctx["hq_posted"] = True
 
 
-@tool("read_guest_replies", "Read-only: search the host's Gmail for guest replies (e.g. 'newer_than:7d subject:dinner') and return sender, subject, date and plain-text body of the newest matches. On failure it returns {error, http_status, google_message}: tell the host in HQ, do not guess at replies.",
-      {"type": "object", "properties": {"query": {"type": "string", "description": "Gmail search query"}, "max_results": {"type": "integer"}}, "required": ["query"]})
-async def read_guest_replies(ctx: dict, query: str, max_results: int = 5):
-    out, failed = [], []
-    try:
-        async with _client() as c:  # scope needed: gmail.readonly
-            r = await _gmail_get(c, GMAIL_BASE, {"q": query, "maxResults": max(1, min(int(max_results), 10))})
-            if r.status_code != 200:
-                raise _gmail_http_error(r)
-            for m in r.json().get("messages", []):
-                g = await _gmail_get(c, f"{GMAIL_BASE}/{m['id']}", {"format": "full"})
-                if g.status_code != 200:
-                    failed.append({"id": m["id"], "http_status": g.status_code, "google_message": _google_error(g)[0]})
-                    continue
-                msg = g.json()
-                h = {x["name"].lower(): x["value"] for x in msg.get("payload", {}).get("headers", [])}
-                out.append({"id": msg["id"], "thread_id": msg.get("threadId"), "from": h.get("from"), "subject": h.get("subject"),
-                            "date": h.get("date"), "body": (_body_text(msg.get("payload", {})) or msg.get("snippet", ""))[:2000]})
-    except GmailError as e:
-        _tell_hq(ctx, e.hq)
-        return e.as_result()
-    except ToolNotConfigured as e:
-        _tell_hq(ctx, f"Gmail is not set up: {str(e)[:160]}")
-        raise
-    except httpx.HTTPError as e:
-        _tell_hq(ctx, f"Could not reach Gmail ({type(e).__name__}). Check the network and try again.")
-        return {"error": f"Gmail network error: {type(e).__name__}: {e}"}
-    if not out and not failed:
-        return {"messages": [], "note": f"No Gmail messages matched {query!r}."}
-    if failed:
-        _tell_hq(ctx, f"Gmail: {len(failed)} message(s) could not be read (HTTP {failed[0]['http_status']}).")
-        return {"messages": out, "failed": failed}
-    return {"messages": out}
+@tool("read_guest_replies", "Read-only: return the stored guest replies for this dinner. The model never searches a mailbox.",
+      {"type": "object", "properties": {"query": {"type": "string", "description": "Optional filter; ignored because replies are already stored per dinner"}, "max_results": {"type": "integer"}}, "required": []})
+async def read_guest_replies(ctx: dict, query: str = "", max_results: int = 5):
+    if ctx.get("dinner_id"):
+        guests = dinners.guest_list(ctx["dinner_id"])
+        replies = [{"guest": g["name"], "attendance": g["attendance"], "reply": g["reply"], "status": g["status"]} for g in guests]
+        return {"guests": replies, "note": "These are stored guest replies for this dinner only."}
+    return {"guests": [], "note": "Guest replies are stored per dinner after AgentMail delivers them."}
 
 
-@tool("send_email", "Send an email to a guest (SendGrid). The from-address is SENDGRID_FROM_EMAIL.",
+@tool("send_email", "Send an email to a guest through AgentMail.",
       {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["to", "subject", "body"]})
 async def send_email(ctx: dict, to: str, subject: str, body: str):
-    key = _require(settings.sendgrid_api_key, "SENDGRID_API_KEY")
-    sender = _require(settings.sendgrid_from_email, "SENDGRID_FROM_EMAIL")
-    async with _client() as c:
-        r = await c.post("https://api.sendgrid.com/v3/mail/send", headers={"Authorization": f"Bearer {key}"},
-                         json={"personalizations": [{"to": [{"email": to}]}], "from": {"email": sender},
-                               "subject": subject, "content": [{"type": "text/plain", "value": body}]})
-        if r.status_code >= 300:
-            msg = r.text[:300]
-            if ctx.get("dinner_id"):
-                _tell_hq(ctx, f"Email to {to} failed (SendGrid HTTP {r.status_code}). Check SENDGRID_API_KEY and that SENDGRID_FROM_EMAIL is a verified sender.")
-            return {"error": f"SendGrid HTTP {r.status_code}: {msg}", "status": r.status_code}
-        return {"status": r.status_code}
+    if ctx.get("dinner_id"):
+        did = ctx["dinner_id"]
+        if dinners.mode(did) == "demo":
+            return {"error": "demo mode does not send email"}
+        if not dinners.invites_confirmed(did):
+            return {"error": "invitations need the host's confirmation before sending"}
+        allowed = {g["email"] for g in dinners.guest_list(did)}
+        if to.strip().lower() not in allowed:
+            return {"error": "that address was not confirmed by the host"}
+    from . import agentmail, mailbox
+    if not mailbox.using_agentmail():
+        message = "not configured: set AGENTMAIL_API_KEY in backend/.env or the process environment"
+        if ctx.get("dinner_id"):
+            _tell_hq(ctx, "Live email is not configured. Set AGENTMAIL_API_KEY before sending invitations.")
+        return {"error": message}
+    html_body = f"<p>{body}</p>"
+    result = await agentmail.send_message(to, subject, body, html_body, reply_to=mailbox.reply_inbox())
+    if result.get("error"):
+        if ctx.get("dinner_id"):
+            _tell_hq(ctx, f"Email to {to} failed ({result['error'][:160]}).")
+        return result
+    return {"status": result.get("status"), "message_id": result.get("message_id"), "thread_id": result.get("thread_id")}

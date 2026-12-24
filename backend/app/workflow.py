@@ -123,6 +123,7 @@ async def proceed_with_available(did: str) -> str:
         f"Diners: {snap.get('diner_count')}. Cuisine: {snap.get('cuisine')}. Budget: {snap.get('budget')}. "
         f"Confirmed allergies: {snap.get('confirmed_allergies')}. Preferences: {snap.get('guest_preferences')}.",
         wait=False,
+        job="plan",
     )
     return (
         "I'll plan with the replies we have. "

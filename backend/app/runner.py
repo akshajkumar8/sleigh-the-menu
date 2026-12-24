@@ -16,10 +16,10 @@ import logging
 from dataclasses import dataclass, field
 
 from bots import BOTS
-from . import complete, dinners, limits, mock, workflow
+from . import complete, dinners, grocery, limits, mock, planner, workflow
 from .guests import parse_guest_entries
 from .agent import client, run_events
-from .retry import call_with_retry, classify_model_error
+from .retry import call_with_retry
 from .settings import settings
 
 log = logging.getLogger("sleigh.runner")
@@ -45,6 +45,7 @@ class Pending:
     mid_run: bool = False
     reply: str | None = None
     ready: asyncio.Event = field(default_factory=asyncio.Event)
+    job: str = "chat"
 
     def as_text(self) -> str:
         if not self.mid_run:
@@ -83,19 +84,22 @@ def _spawn(st: DinnerRun, coro) -> asyncio.Task:
     return t
 
 
-async def submit(did: str, text: str, wait: bool = False) -> dict:
+async def submit(did: str, text: str, wait: bool = False, job: str = "chat") -> dict:
     """Record nothing itself (the caller echoes the user message); starts a run, or queues the text into the running one.
     Returns {"queued": bool}. wait=True blocks until all background work for this dinner is finished (tests)."""
     st = _run(did)
     async with st.lock:
         if st.running:
-            p = Pending(text, mid_run=True)
+            p = Pending(text, mid_run=True, job=job)
             st.inbox.append(p)
-            _spawn(st, _quick_reply(did, p))
+            if job == "chat":
+                _spawn(st, _quick_reply(did, p))
+            else:
+                p.ready.set()
             queued = True
         else:
             st.running = True
-            _spawn(st, _worker(did, st, text))
+            _spawn(st, _worker(did, st, Pending(text, job=job)))
             queued = False
     if wait:
         while st.tasks:
@@ -114,9 +118,9 @@ async def _take(st: DinnerRun) -> list[Pending]:
     return taken
 
 
-async def _worker(did: str, st: DinnerRun, first: str):
+async def _worker(did: str, st: DinnerRun, first: Pending | str):
     dinners.emit(did, "run.state", {"running": True})
-    batch = [Pending(first)]
+    batch = [first if isinstance(first, Pending) else Pending(first)]
     try:
         while batch:
             try:
@@ -152,6 +156,21 @@ async def _turn(did: str, st: DinnerRun, batch: list[Pending]):
             await mock.handle_notes(did, await _take(st))  # anything that arrived during the last step
         return
     text = batch[0].text
+    job = batch[0].job or "chat"
+    if job == "plan":
+        result = await planner.plan_menu(did)
+        if not result.get("ok") and result.get("stage") == "menu":
+            dinners.set_error(
+                did,
+                "The kitchen hit a problem. Your dinner is still here.",
+                scope="kitchen",
+                retry="reload",
+                detail=str(result.get("error") or "")[:240],
+            )
+        return
+    if job == "shop":
+        await planner.price_cart(did)
+        return
     workflow.absorb_host_details(did, text)
     proceed_note = await workflow.maybe_proceed_with_available(did, text)
     if proceed_note:
@@ -166,7 +185,6 @@ async def _turn(did: str, st: DinnerRun, batch: list[Pending]):
         dinners.post_hq(did, "communicator", "Guest list is ready. Waiting for the host to confirm before any email is sent.")
         return
     items = dinners.load_items(did)
-    items.append({"role": "user", "content": "Authoritative dinner state. Use these facts; do not reconstruct them from chat.\n" + dinners.summary(did)})
     for p in batch:
         user = {"role": "user", "content": p.as_text()}
         items.append(user)
@@ -204,12 +222,28 @@ def _shopping_incomplete(did: str) -> bool:
 async def _after_turn(did: str) -> None:
     workflow_ = dinners.workflow(did)
     launch_flow = workflow_ in {"finding_groceries", "preparing_menu", "dinner_ready", "reviewing_preferences"}
+    current = dinners.current_error(did)
+    if current and current.get("scope") == "shopping":
+        grocery.fill_cart_from_recipes(did)
+        return
+    if launch_flow and grocery.menu_and_recipes_ready(did):
+        grocery.fill_cart_from_recipes(did)
     if launch_flow and complete.cart_ready(did):
         complete.maybe_complete(did)
         return
     if launch_flow and _shopping_incomplete(did):
+        grocery.fill_cart_from_recipes(did)
+        if complete.cart_ready(did):
+            complete.maybe_complete(did)
+            dinners.set_error(
+                did,
+                "Grocery pricing did not finish. Your menu and grocery list are still here.",
+                scope="shopping",
+                retry="retry-cart",
+            )
+            return
         dinners.set_workflow(did, "finding_groceries")
-        dinners.set_status(did, "Finding groceries")
+        dinners.set_status(did, "Grocery pricing needs another try")
         dinners.set_error(
             did,
             "Grocery pricing did not finish. Your menu is still here.",
@@ -222,32 +256,16 @@ async def _handle_run_error(did: str, exc: BaseException, detail: str | None = N
     text = detail or f"{type(exc).__name__}: {exc}"
     log.warning("dinner %s run error: %s", did, _safe_log(text))
     dinners.emit(did, "error", {"error": text})
-    kind = classify_model_error(exc if isinstance(exc, Exception) else RuntimeError(text))
-    menu_ready = not dinners.menu(did)["is_empty"]
+    menu_ready = grocery.menu_and_recipes_ready(did) or not dinners.menu(did)["is_empty"]
     if menu_ready and (_shopping_incomplete(did) or dinners.workflow(did) in {"finding_groceries", "dinner_ready"}):
+        grocery.fill_cart_from_recipes(did)
         if complete.cart_ready(did):
             complete.maybe_complete(did)
-            return
-        st = _run(did)
-        if kind in {"rate_limit", "transient"} and not st.recovering:
-            st.recovering = True
-            dinners.set_status(did, "Retrying grocery pricing")
-            dinners.post_hq(did, "shopper", "Grocery pricing hit a temporary limit. Retrying the cart from the current menu.")
-            try:
-                await _turn(did, st, [Pending("Retry the grocery cart from the current menu and diner count. Do not change the menu.")])
-                if complete.cart_ready(did):
-                    complete.maybe_complete(did)
-                    return
-            except Exception as retry_exc:  # noqa: BLE001
-                log.warning("dinner %s shopping retry failed: %s", did, retry_exc)
-                dinners.emit(did, "error", {"error": f"{type(retry_exc).__name__}: {retry_exc}"})
-            finally:
-                st.recovering = False
-        dinners.set_workflow(did, "finding_groceries")
-        dinners.set_status(did, "Grocery pricing needs another try")
+        dinners.set_workflow(did, "dinner_ready" if complete.cart_ready(did) else "finding_groceries")
+        dinners.set_status(did, "Grocery pricing needs another try" if not complete.cart_ready(did) else "Dinner ready")
         dinners.set_error(
             did,
-            "Grocery pricing hit a temporary problem. Your menu is still here.",
+            "Grocery pricing hit a temporary problem. Your menu and grocery list are still here.",
             scope="shopping",
             retry="retry-cart",
             detail=text,

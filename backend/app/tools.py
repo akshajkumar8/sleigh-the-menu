@@ -212,9 +212,16 @@ async def ask_bot(ctx: dict, bot_id: str, question: str):
     if target == ctx.get("bot_id"):
         return {"error": "a bot cannot ask itself"}
     did = ctx.get("dinner_id")
-    facts = dinners.summary(did) if did else ""
-    prompt = question if not facts else f"{question}\n\nUse these authoritative dinner facts. Do not ask another bot for them.\n{facts}"
+    prompt = question
+    if did:
+        prompt = (
+            f"{question}\n\nUse get_dinner_state for authoritative facts. "
+            "Do not ask another bot for them. If a model call fails with a rate limit, stop and report that error."
+        )
     res = await run_bot_once(target, prompt, ctx)
+    if res.get("error") and "rate" in str(res.get("error")).lower():
+        res["retry"] = False
+        res["error_kind"] = "rate_limit"
     if did and not res.get("error") and not res.get("posted_to_hq") and res.get("answer"):
         dinners.post_hq(did, target, _complete_hq(res["answer"]))
     return res

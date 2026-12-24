@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from . import dinners
+from .recipes import ingredient_name
 
 
 def _money(value) -> str:
@@ -13,6 +14,17 @@ def cart_ready(did: str) -> bool:
     cart = dinners.cart_state(did)
     if menu["is_empty"] or not all(course.get("dish") for course in menu["courses"]):
         return False
+    recipes = dinners.list_recipes(did)
+    if all(course in recipes and (recipes[course].get("ingredients") or []) for course in ("starter", "main", "side", "dessert")):
+        needed = {
+            ingredient_name(ingredient).lower()
+            for recipe in recipes.values()
+            for ingredient in recipe.get("ingredients") or []
+            if ingredient_name(ingredient)
+        }
+        present = {str(item.get("item") or "").strip().lower() for item in cart["items"]}
+        if needed and needed <= present:
+            return True
     courses = {item["course"] for item in cart["items"]}
     return bool(cart["items"]) and {"starter", "main", "side", "dessert"} <= courses
 

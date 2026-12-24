@@ -496,6 +496,7 @@ async def _commit_reply(did: str, guest: dict, merged, previous, body: str, send
             f"Diners: {snap.get('diner_count')}. Cuisine: {snap.get('cuisine')}. Budget: {snap.get('budget')}. "
             f"Confirmed allergies: {snap.get('confirmed_allergies')}. Preferences: {snap.get('guest_preferences')}.",
             wait=wait,
+            job="plan",
         )
     elif replied:
         dinners.set_workflow(did, "reviewing_preferences")

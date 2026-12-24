@@ -206,7 +206,7 @@ async def retry_cart(did: str, request: Request, wait: bool = False):
     dinners.clear_error(did, scope="shopping")
     dinners.set_workflow(did, "finding_groceries")
     dinners.set_status(did, "Finding groceries")
-    res = await runner.submit(did, "Retry the grocery cart from the current menu and diner count. Do not change the menu.", wait=wait)
+    res = await runner.submit(did, "Retry grocery pricing from the current menu.", wait=wait, job="shop")
     return {"dinner_id": did, "running": not wait, "queued": res["queued"]}
 
 

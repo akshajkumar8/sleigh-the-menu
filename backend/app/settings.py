@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     xai_base_url: str = "https://api.x.ai/v1"
     xai_model: str = "grok-4.7"
     db_path: str = "sessions.db"
-    cors_origins: str = "http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173,http://localhost:3000,http://localhost:8000,http://127.0.0.1:8000"
+    cors_origins: str = "http://localhost:4173,http://127.0.0.1:4173,http://localhost:8000,http://127.0.0.1:8000"
     max_tool_rounds: int = 12
     max_model_calls_per_dinner: int = 40
     max_guests: int = 8

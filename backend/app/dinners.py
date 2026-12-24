@@ -799,13 +799,6 @@ def guest_list(did: str) -> list[dict]:
     return out
 
 
-def guest_by_email(did: str, email: str) -> dict | None:
-    for guest in guest_list(did):
-        if guest["email"] == email.lower():
-            return guest
-    return None
-
-
 def guest_by_token(token: str) -> dict | None:
     row = _q("SELECT dinner_id, guest_id, id, recipient, status FROM invitations WHERE token=?", (token,))
     if not row:
@@ -901,12 +894,6 @@ def quarantine(message_id: str, reason: str):
 
 def log_usage(kind: str, dinner_id: str | None, ip: str | None):
     _x("INSERT INTO usage_log (kind,dinner_id,ip,ts) VALUES (?,?,?,?)", (kind, dinner_id, ip, time.time()))
-
-
-def usage_since(kind: str, since: float, ip: str | None = None) -> int:
-    if ip:
-        return _q("SELECT COUNT(*) FROM usage_log WHERE kind=? AND ts>=? AND ip=?", (kind, since, ip))[0][0]
-    return _q("SELECT COUNT(*) FROM usage_log WHERE kind=? AND ts>=?", (kind, since))[0][0]
 
 
 def delete_dinner(did: str):

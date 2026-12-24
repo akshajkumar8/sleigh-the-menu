@@ -262,3 +262,7 @@ backend/.env
 backend/.env.*
 !backend/.env.example
 backend/scripts/.local-browser/
+backend/scripts/browser_regression.py
+backend/scripts/live_dinner_browser.py
+backend/scripts/polish_browser.py
+backend/scripts/e2e_check.py

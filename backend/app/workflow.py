@@ -42,38 +42,6 @@ def absorb_host_details(did: str, text: str):
     dinners.set_dinner_details(did, cuisine=cuisine, diner_count=diner_count, host_name=host, event_date=date)
 
 
-def proposal_text(did: str) -> str:
-    guests = dinners.guest_list(did)
-    menu = dinners.menu(did)
-    details = dinners.dinner_details(did)
-    lines = ["Your Christmas dinner is almost ready to plan! Here's what I have so far.", ""]
-    lines.append(menu["title"] or "Christmas dinner")
-    when = " · ".join(part for part in (details.get("event_date"), menu["serve_time"]) if part)
-    if when:
-        lines.append(when)
-    lines.append("")
-    if details.get("host_name"):
-        lines.append(f"Host: {details['host_name']}")
-    if details.get("diner_count"):
-        lines.append(f"Total diners: {details['diner_count']}")
-    if menu["budget"] is not None:
-        lines.append(f"Budget: ${menu['budget']:.0f}" if float(menu["budget"]).is_integer() else f"Budget: ${menu['budget']:.2f}")
-    if details.get("cuisine"):
-        lines.append(f"Cuisine: {details['cuisine']}")
-    lines.append("")
-    lines.append("Guest invitations")
-    lines.append("")
-    for guest in guests:
-        lines.append(guest["name"] or "Guest")
-        lines.append(guest["email"])
-        lines.append("")
-    if not details.get("host_name"):
-        lines.append("If you tell me your name, I can put it on the invitation.")
-        lines.append("")
-    lines.append("Shall I send the invitation?" if len(guests) == 1 else "Shall I send these invitations?")
-    return "\n".join(lines).strip()
-
-
 async def maybe_confirm_and_send(did: str, text: str) -> str | None:
     """If the host confirms a pending invitation list, send it. Returns a host-facing note or None."""
     if dinners.mode(did) == "demo" or settings.mock_llm:

@@ -107,10 +107,6 @@ def _uniq(items: list[str]) -> list[str]:
     return out
 
 
-def _window(text: str, start: int, end: int, radius: int = 42) -> str:
-    return text[max(0, start - radius) : min(len(text), end + radius)]
-
-
 def _negated(text: str, start: int) -> bool:
     prefix = text[max(0, start - 28) : start]
     prefix = re.split(r"\b(?:but|however|although|except)\b|[,;]", prefix)[-1]

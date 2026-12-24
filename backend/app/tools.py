@@ -8,9 +8,8 @@ from typing import Any, Callable
 
 import httpx
 
-from bots import BOTS, resolve
+from bots import resolve
 from . import dinners
-from .settings import settings
 
 
 class ToolNotConfigured(Exception):
@@ -37,14 +36,6 @@ def tool(name: str, description: str, parameters: dict):
         REGISTRY[name] = Tool(name, description, parameters, fn)
         return fn
     return deco
-
-
-def _require(value: str | None, env: str):
-    if not value:
-        raise ToolNotConfigured(f"not configured: set {env} in backend/.env or the process environment")
-    if value.strip().lower().startswith("mock-"):
-        raise ToolNotConfigured(f"placeholder key: {env} still holds a mock value; set the real key in backend/.env or the process environment")
-    return value
 
 
 def _did(ctx: dict) -> str:

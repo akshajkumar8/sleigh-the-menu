@@ -455,11 +455,3 @@ def loads(raw: str | None) -> dict | None:
     if not raw:
         return None
     return json.loads(raw)
-
-
-def ingredient_names(recipe: dict) -> list[str]:
-    return [str(item.get("name") or "") for item in recipe.get("ingredients") or []]
-
-
-def normalize_name(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()

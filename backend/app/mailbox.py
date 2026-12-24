@@ -398,27 +398,6 @@ async def _commit_reply(did: str, guest: dict, merged, previous, body: str, send
     return True
 
 
-async def reprocess_stored_reply(did: str, guest_id: str, send_email: bool = False, wait_for_plan: bool = True):
-    """Re-extract a stored guest reply. Does not delete the reply, invitation, or email thread."""
-    guest = next(g for g in dinners.guest_list(did) if g["id"] == guest_id)
-    replies = dinners.inbound_replies(did, guest_id)
-    if not replies:
-        return False
-    latest = replies[-1]
-    incoming = await extract_guest_reply(latest["body"], None)
-    incoming.message_id = latest["message_id"]
-    incoming.received_at = latest["received"]
-    return await _commit_reply(
-        did,
-        guest,
-        incoming,
-        None,
-        latest["body"],
-        send_email=send_email,
-        wait_for_plan=wait_for_plan,
-    )
-
-
 def _as_reply(reply):
     if reply is None:
         return None

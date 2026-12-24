@@ -2,11 +2,11 @@
 
 Sleigh the Menu is a multi-agent application that plans Christmas dinner from a single conversation. Powered by Grok and AgentMail, four AI agents coordinate guest invitations, interpret dietary preferences, generate personalized recipes, and assemble a grocery list within the host's budget. Originally built at the 1Password x Grok Bot Santa's Agentathon in San Francisco.
 
+![Sleigh the Menu – Completed Christmas dinner with AI-generated recipes and grocery cart](./dinner-overview.png)
+
 ## Problem
 
 Holiday dinner planning has to account for several guests at once: who is coming, what they cannot eat, what they prefer, and what still needs to be bought. Those details usually arrive as unstructured email replies. A useful planner has to collect them, keep confirmed allergies separate from preferences, and produce a menu the host can actually cook and shop for.
-
-![Sleigh the Menu – Completed Christmas dinner with AI-generated recipes and grocery cart](./dinner-overview.png)
 
 ## Features
 

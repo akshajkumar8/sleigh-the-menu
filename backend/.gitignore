@@ -2,6 +2,13 @@
 __pycache__/
 *.pyc
 .env
+.env.*
+!.env.example
 .env.local
 *.db
+*.db-wal
+*.db-shm
+*.db.backup*
 .pytest_cache/
+.DS_Store
+*.log

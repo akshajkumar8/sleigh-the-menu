@@ -3,50 +3,69 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.settings import settings
 
-c = TestClient(app)
+client = TestClient(app)
 
 
-def test_bots():
-    r = c.get("/bots")
-    assert r.status_code == 200
-    assert {b["id"] for b in r.json()} == {"chef_santa", "communicator", "chef", "shopper"}
-    assert next(b for b in r.json() if b["id"] == "chef_santa")["name"] == "Chef Santa"
+def test_bots_endpoint_lists_the_four_dinner_roles():
+    response = client.get("/bots")
+    assert response.status_code == 200
+    assert {bot["id"] for bot in response.json()} == {"chef_santa", "communicator", "chef", "shopper"}
+    assert next(bot for bot in response.json() if bot["id"] == "chef_santa")["name"] == "Chef Santa"
 
 
 def test_cors_allows_frontend_dev_origin():
-    r = c.options("/dinners", headers={"Origin": "http://localhost:4173", "Access-Control-Request-Method": "POST"})
-    assert r.headers.get("access-control-allow-origin") == "http://localhost:4173"
+    response = client.options(
+        "/dinners",
+        headers={"Origin": "http://localhost:4173", "Access-Control-Request-Method": "POST"},
+    )
+    assert response.headers.get("access-control-allow-origin") == "http://localhost:4173"
 
 
-def test_legacy_session_no_key():
+def test_legacy_session_requires_xai_key_when_not_mocked():
     settings.mock_llm = False
     settings.xai_api_key = None
     try:
-        sid = c.post("/sessions", json={"bot_id": "event_manager"}).json()["id"]  # alias
-        assert c.get(f"/sessions/{sid}").json()["bot_id"] == "chef_santa"
-        r = c.post(f"/sessions/{sid}/messages", json={"content": "hi"})
-        assert r.status_code == 502 and "XAI_API_KEY" in r.text
-        assert c.post("/sessions", json={"bot_id": "nope"}).status_code == 404
+        session_id = client.post("/sessions", json={"bot_id": "event_manager"}).json()["id"]
+        assert client.get(f"/sessions/{session_id}").json()["bot_id"] == "chef_santa"
+        response = client.post(f"/sessions/{session_id}/messages", json={"content": "hi"})
+        assert response.status_code == 502 and "XAI_API_KEY" in response.text
+        assert client.post("/sessions", json={"bot_id": "nope"}).status_code == 404
     finally:
         settings.mock_llm = True
 
 
-def test_placeholder_connector_keys_are_not_configured():
-    import asyncio
-    from app import tools
-
-    old = settings.sendgrid_api_key
-    settings.sendgrid_api_key = "mock-sendgrid-api-key"
-    try:
-        out = asyncio.run(tools.run_tool("send_email", {"to": "a@b.co", "subject": "s", "body": "b"}, {}))
-        assert "placeholder key" in out and "SENDGRID_API_KEY" in out
-    finally:
-        settings.sendgrid_api_key = old
-
-
 def test_instacart_and_stub_tools_are_gone():
-    names = {t["name"] for t in c.get("/tools").json()}
+    names = {tool["name"] for tool in client.get("/tools").json()}
     assert not ({"search_products", "add_to_cart"} & names)
     assert {"set_cart_item", "clear_cart"} <= names
-    shopper = next(b for b in c.get("/bots").json() if b["id"] == "shopper")
+    shopper = next(bot for bot in client.get("/bots").json() if bot["id"] == "shopper")
     assert {"web_search", "set_cart_item", "clear_cart"} <= set(shopper["tools"])
+
+
+def test_unknown_dinner_returns_not_found():
+    assert client.get("/dinners/nope").status_code == 404
+    assert client.post("/dinners/nope/messages", json={"content": "x"}).status_code == 404
+    assert client.get("/dinners/nope/events").status_code == 404
+
+
+def test_privacy_page_and_owner_can_delete_dinner():
+    owner, other = TestClient(app), TestClient(app)
+    dinner = owner.post("/dinners", json={"mode": "demo"}).json()
+    privacy = owner.get("/privacy.html")
+    assert privacy.status_code == 200
+    assert "AgentMail" in privacy.text
+    assert "Gmail" not in privacy.text and "SendGrid" not in privacy.text
+    assert other.delete(f"/dinners/{dinner['id']}").status_code == 404
+    deleted = owner.delete(f"/dinners/{dinner['id']}")
+    assert deleted.status_code == 200
+    assert owner.get(f"/dinners/{dinner['id']}").status_code == 404
+
+
+def test_sessions_cannot_read_each_others_dinners():
+    first_client, second_client = TestClient(app), TestClient(app)
+    first = first_client.post("/dinners", json={"mode": "live"}).json()
+    second = second_client.post("/dinners", json={"mode": "live"}).json()
+    assert first["id"] != second["id"]
+    assert first_client.get(f"/dinners/{first['id']}").status_code == 200
+    assert second_client.get(f"/dinners/{first['id']}").status_code == 404
+    assert first_client.get(f"/dinners/{second['id']}").status_code == 404

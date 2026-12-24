@@ -1,91 +1,54 @@
 import asyncio
-import base64
 import json
 
-import httpx
-
-from app import tools
+from app import agentmail, dinners, mailbox, tools
 from app.settings import settings
+from tests.helpers import enable_agentmail_mock
 
 
-def run(name, args):
-    return json.loads(asyncio.run(tools.run_tool(name, args, {})))
+def run_tool(name, args, ctx=None):
+    return json.loads(asyncio.run(tools.run_tool(name, args, ctx or {})))
 
 
-def patch_http(monkeypatch, handler):
-    monkeypatch.setattr(tools, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+def test_send_email_uses_agentmail(monkeypatch):
+    enable_agentmail_mock(monkeypatch)
+    dinner_id = dinners.create(mode="live")
+    dinners.upsert_guest(dinner_id, "Jordan", "jordan@example.com")
+    dinners.confirm_invites(dinner_id)
+    result = run_tool(
+        "send_email",
+        {"to": "jordan@example.com", "subject": "Dinner", "body": "You are invited."},
+        {"dinner_id": dinner_id, "bot_id": "communicator"},
+    )
+    assert result["message_id"]
+    assert agentmail.MOCK_SENT[0]["to"] == "jordan@example.com"
 
 
-def reset(monkeypatch, **kw):
-    for k in ("gmail_access_token", "gmail_refresh_token", "google_client_id", "google_client_secret", "sendgrid_api_key", "sendgrid_from_email"):
-        monkeypatch.setattr(settings, k, kw.get(k))
-    tools._gmail_cache.update(token=None, exp=0.0)
+def test_send_email_requires_agentmail(monkeypatch):
+    monkeypatch.setattr(settings, "agentmail_mock", False)
+    monkeypatch.setattr(settings, "agentmail_api_key", None)
+    result = run_tool("send_email", {"to": "jordan@example.com", "subject": "Dinner", "body": "You are invited."})
+    assert "AGENTMAIL_API_KEY" in result["error"]
 
 
-def b64(t):
-    return base64.urlsafe_b64encode(t.encode()).decode().rstrip("=")
+def test_placeholder_agentmail_key_uses_mock_send(monkeypatch):
+    monkeypatch.setattr(settings, "agentmail_mock", False)
+    monkeypatch.setattr(settings, "agentmail_api_key", "mock-agentmail-api-key")
+    agentmail.reset_mock()
+    assert mailbox.using_agentmail() is True
+    result = run_tool("send_email", {"to": "jordan@example.com", "subject": "Dinner", "body": "You are invited."})
+    assert result["message_id"]
+    assert agentmail.MOCK_SENT[0]["to"] == "jordan@example.com"
 
 
-def test_send_email_uses_from_env(monkeypatch):
-    seen = {}
-
-    def handler(req):
-        seen["body"] = json.loads(req.content)
-        return httpx.Response(202)
-
-    reset(monkeypatch, sendgrid_api_key="SG.real", sendgrid_from_email="host@example.org")
-    patch_http(monkeypatch, handler)
-    assert run("send_email", {"to": "a@b.co", "subject": "s", "body": "b"}) == {"status": 202}
-    assert seen["body"]["from"] == {"email": "host@example.org"}
-
-
-def test_send_email_missing_or_placeholder_from(monkeypatch):
-    reset(monkeypatch, sendgrid_api_key="SG.real")
-    assert "SENDGRID_FROM_EMAIL" in run("send_email", {"to": "a@b.co", "subject": "s", "body": "b"})["error"]
-    reset(monkeypatch, sendgrid_api_key="SG.real", sendgrid_from_email="mock-from-email")
-    assert "placeholder key" in run("send_email", {"to": "a@b.co", "subject": "s", "body": "b"})["error"]
-
-
-def gmail_handler(calls):
-    def handler(req):
-        calls.append(str(req.url))
-        if req.url.host == "oauth2.googleapis.com":
-            form = dict(x.split("=") for x in req.content.decode().split("&"))
-            assert form["grant_type"] == "refresh_token" and form["refresh_token"] == "rt"
-            return httpx.Response(200, json={"access_token": "fresh-token", "expires_in": 3600})
-        assert req.headers["authorization"] in ("Bearer fresh-token", "Bearer static-token")
-        if req.url.path.endswith("/messages"):
-            assert req.url.params["q"] == "from:datt"
-            return httpx.Response(200, json={"messages": [{"id": "m1"}]})
-        return httpx.Response(200, json={"id": "m1", "threadId": "t1", "snippet": "snip", "payload": {
-            "headers": [{"name": "From", "value": "Datt <datt@example.com>"}, {"name": "Subject", "value": "Re: dinner"}, {"name": "Date", "value": "Sat"}],
-            "mimeType": "multipart/alternative",
-            "parts": [{"mimeType": "text/plain", "body": {"data": b64("I am allergic to shellfish.")}}]}})
-    return handler
-
-
-def test_read_guest_replies_with_refresh_token(monkeypatch):
-    calls = []
-    reset(monkeypatch, gmail_refresh_token="rt", google_client_id="cid", google_client_secret="sec", gmail_access_token="static-token")
-    patch_http(monkeypatch, gmail_handler(calls))
-    out = run("read_guest_replies", {"query": "from:datt"})
-    assert out["messages"][0]["from"] == "Datt <datt@example.com>" and out["messages"][0]["body"] == "I am allergic to shellfish."
-    assert any("oauth2.googleapis.com/token" in c for c in calls)
-    n = len([c for c in calls if "oauth2" in c])
-    run("read_guest_replies", {"query": "from:datt"})  # token cached, no second refresh
-    assert len([c for c in calls if "oauth2" in c]) == n
-
-
-def test_read_guest_replies_falls_back_to_access_token(monkeypatch):
-    calls = []
-    reset(monkeypatch, gmail_access_token="static-token")
-    patch_http(monkeypatch, gmail_handler(calls))
-    assert run("read_guest_replies", {"query": "from:datt"})["messages"]
-    assert not any("oauth2" in c for c in calls)
-
-
-def test_gmail_placeholder_and_missing(monkeypatch):
-    reset(monkeypatch, gmail_access_token="mock-gmail-access-token", gmail_refresh_token="mock-refresh", google_client_id="mock-id", google_client_secret="mock-secret")
-    assert "placeholder key" in run("read_guest_replies", {"query": "x"})["error"]
-    reset(monkeypatch)
-    assert "not configured" in run("read_guest_replies", {"query": "x"})["error"]
+def test_read_guest_replies_returns_stored_dinner_replies(monkeypatch):
+    enable_agentmail_mock(monkeypatch)
+    dinner_id = dinners.create(mode="live")
+    guest_id = dinners.upsert_guest(dinner_id, "Jordan", "jordan@example.com")
+    dinners.save_reply(guest_id, {"attendance": "attending", "allergies": [{"ingredient": "peanuts"}]}, "attending")
+    stored = run_tool("read_guest_replies", {"query": "from:jordan"}, {"dinner_id": dinner_id, "bot_id": "communicator"})
+    assert stored["guests"][0]["guest"] == "Jordan"
+    assert stored["guests"][0]["reply"]["allergies"][0]["ingredient"] == "peanuts"
+    unbound = run_tool("read_guest_replies", {"query": "from:jordan"})
+    assert unbound["guests"] == []
+    assert "AgentMail" in unbound["note"]

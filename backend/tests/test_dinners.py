@@ -1,89 +1,107 @@
-import json
-
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app import mailbox
 from app.settings import settings
+from tests.fixtures import GUEST_MSG
+from tests.helpers import parse_sse
 
 settings.mock_llm = True
 settings.mock_delay = 0
-c = TestClient(app)
-
-MSG = "akshaj@example.com, datt@example.com. Dinner at 6:30 PM, budget $85."
+client = TestClient(app)
 
 
-def parse_sse(text):
-    out = []
-    for block in text.strip().split("\n\n"):
-        ev = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line and not line.startswith(":"))
-        if "event" in ev:
-            out.append((int(ev["id"]), ev["event"], json.loads(ev["data"])))
-    return out
+def test_empty_dinner_starts_with_seeded_chat_and_blank_menu():
+    dinner = client.post("/dinners").json()
+    assert dinner["status"] == "Waiting on the wish list" and dinner["running"] is False
+    assert [message["author"] for message in dinner["chat"]] == ["Chef Santa"]
+    assert [item["bot_display"] for item in dinner["hq"]] == ["Communicator", "Chef", "Shopper"]
+    menu = dinner["menu"]
+    assert menu["is_empty"] and [course["course"] for course in menu["courses"]] == ["starter", "main", "side", "dessert"]
+    assert [course["label"] for course in menu["courses"]] == ["Starter", "Main", "Side", "Dessert"]
+    assert all(course["dish"] is None for course in menu["courses"]) and menu["total"] == 0
+    assert (menu["serve_time"], menu["serve_time_24h"], menu["budget"], menu["remaining"]) == ("6:30 PM", "18:30", None, None)
 
 
-def test_empty_dinner():
-    d = c.post("/dinners").json()
-    assert d["status"] == "Waiting on the wish list" and d["running"] is False
-    assert [m["author"] for m in d["chat"]] == ["Chef Santa"]  # seeded greeting (same text as the old frontend)
-    assert [h["bot_display"] for h in d["hq"]] == ["Communicator", "Chef", "Shopper"]  # seeded crew intros
-    m = d["menu"]
-    assert m["is_empty"] and [x["course"] for x in m["courses"]] == ["starter", "main", "side", "dessert"]
-    assert [x["label"] for x in m["courses"]] == ["Starter", "Main", "Side", "Dessert"]
-    assert all(x["dish"] is None for x in m["courses"]) and m["total"] == 0
-    assert (m["serve_time"], m["serve_time_24h"], m["budget"], m["remaining"]) == ("6:30 PM", "18:30", 85.0, 85.0)
-
-
-def test_full_flow_and_events():
-    did = c.post("/dinners").json()["id"]
-    r = c.post(f"/dinners/{did}/messages?wait=true", json={"content": MSG})
-    assert r.status_code == 202
-    evs = parse_sse(c.get(f"/dinners/{did}/events?after=0&follow=false").text)
-    types = [e[1] for e in evs]
+def test_full_mock_flow_emits_menu_chat_and_status_events():
+    dinner_id = client.post("/dinners").json()["id"]
+    pending = client.post(f"/dinners/{dinner_id}/messages?wait=true", json={"content": GUEST_MSG})
+    assert pending.status_code == 202
+    waiting = client.get(f"/dinners/{dinner_id}").json()
+    assert waiting["workflow"] == "awaiting_confirmation"
+    assert waiting["menu"]["is_empty"]
+    response = client.post(f"/dinners/{dinner_id}/messages?wait=true", json={"content": "yes"})
+    assert response.status_code == 202
+    events = parse_sse(client.get(f"/dinners/{dinner_id}/events?after=0&follow=false").text)
+    types = [event[1] for event in events]
     assert types[-1] == "done"
     assert {"chat.message", "hq.message", "menu.updated", "status.updated"} <= set(types)
-    assert "chat.token" not in types  # tokens pruned after the run
-    assert [e[0] for e in evs] == sorted(e[0] for e in evs)
+    assert "chat.token" not in types
+    assert [event[0] for event in events] == sorted(event[0] for event in events)
 
-    s = c.get(f"/dinners/{did}").json()
-    m = s["menu"]
-    assert m["guests"] == ["Akshaj", "Datt"] and m["serve_time"] == "6:30 PM" and m["title"] == "Holiday dinner"
-    assert [(x["dish"], x["minutes"], x["cost"]) for x in m["courses"]] == [
-        ("Citrus fennel salad", 20, 4.62), ("Chickpea tomato stew", 40, 7.21),
-        ("Cranberry rice pilaf", 30, 4.34), ("Olive oil citrus cake", 55, 4.27)]
-    assert (m["total"], m["budget"], m["remaining"], m["over_budget"]) == (20.44, 85.0, 64.56, False)
-    assert s["status"] == "Menu set for 2 guests"
-    assert [x["role"] for x in s["chat"]] == ["assistant", "user", "assistant", "assistant"]
-    assert s["chat"][2]["text"].startswith("Wish received. I'll have Communicator email Akshaj, Datt,")
-    assert s["chat"][-1]["author"] == "Chef Santa" and "$20.44" in s["chat"][-1]["text"]
-    assert {h["bot"] for h in s["hq"]} == {"communicator", "chef", "shopper"}
-    assert all(h["bot_display"] and h["ts"] for h in s["hq"])
-    assert any("Chickpea tomato stew is about $7.21" in h["text"] for h in s["hq"])
-    assert [e for e in evs if e[1] == "menu.updated"][-1][2] == m  # menu.updated carries the full menu
-    # resume: nothing after last_event_id; Last-Event-ID header wins over ?after
-    assert parse_sse(c.get(f"/dinners/{did}/events?after={s['last_event_id']}&follow=false").text) == []
-    assert parse_sse(c.get(f"/dinners/{did}/events?after=0&follow=false", headers={"Last-Event-ID": str(s["last_event_id"])}).text) == []
-
-
-def test_parsing_and_status_flow():
-    did = c.post("/dinners").json()["id"]
-    c.post(f"/dinners/{did}/messages?wait=true", json={"content": "Maya, Theo and Nana at 7pm, budget of $60"})
-    s = c.get(f"/dinners/{did}").json()
-    assert s["menu"]["guests"] == ["Maya", "Theo", "Nana"] and s["menu"]["serve_time"] == "7 PM" and s["menu"]["serve_time_24h"] == "19:00"
-    assert s["menu"]["budget"] == 60.0 and s["menu"]["remaining"] == 39.56 and s["menu"]["over_budget"] is False
-    assert s["status"] == "Menu set for 3 guests"
-    evs = parse_sse(c.get(f"/dinners/{did}/events?after=0&follow=false").text)
-    statuses = [e[2]["text"] for e in evs if e[1] == "status.updated"]
-    assert statuses[0] == "Emailing Maya, Theo, Nana" and statuses[-1] == "Menu set for 3 guests"
+    state = client.get(f"/dinners/{dinner_id}").json()
+    menu = state["menu"]
+    assert menu["guests"] == ["Jordan", "Riley"] and menu["serve_time"] == "6:30 PM" and menu["title"] == "Christmas Dinner"
+    assert [(course["dish"], course["minutes"], course["cost"]) for course in menu["courses"]] == [
+        ("Citrus fennel salad", 20, 4.62),
+        ("Chickpea tomato stew", 40, 7.21),
+        ("Cranberry rice pilaf", 30, 4.34),
+        ("Olive oil citrus cake", 55, 4.27),
+    ]
+    assert (menu["total"], menu["budget"], menu["remaining"], menu["over_budget"]) == (20.44, 85.0, 64.56, False)
+    assert state["status"] == "Dinner ready"
+    assert [item["role"] for item in state["chat"]] == ["assistant", "user", "assistant", "user", "assistant", "assistant", "assistant"]
+    assert "invitation details" in state["chat"][2]["text"].lower()
+    assert any(guest["email"] == "jordan@example.com" for guest in (waiting.get("confirmation") or {}).get("guests") or [])
+    assert state["chat"][4]["text"].startswith("Wish received. I'll have Communicator email Jordan, Riley,")
+    assert state["chat"][-1]["author"] == "Chef Santa" and "Merry Christmas" in state["chat"][-1]["text"] and "$20.44" in state["chat"][-1]["text"]
+    assert {item["bot"] for item in state["hq"]} == {"communicator", "chef", "shopper", "chef_santa"}
+    assert all(item["bot_display"] and item["ts"] for item in state["hq"])
+    assert any("Chickpea tomato stew is about $7.21" in item["text"] for item in state["hq"])
+    assert [event for event in events if event[1] == "menu.updated"][-1][2] == menu
+    assert parse_sse(client.get(f"/dinners/{dinner_id}/events?after={state['last_event_id']}&follow=false").text) == []
+    assert parse_sse(
+        client.get(
+            f"/dinners/{dinner_id}/events?after=0&follow=false",
+            headers={"Last-Event-ID": str(state["last_event_id"])},
+        ).text
+    ) == []
 
 
-def test_no_guests_asks_again():
-    did = c.post("/dinners").json()["id"]
-    c.post(f"/dinners/{did}/messages?wait=true", json={"content": "hello there?"})
-    s = c.get(f"/dinners/{did}").json()
-    assert s["menu"]["is_empty"] and s["chat"][-1]["text"].startswith("Send the emails or names")
+def test_guest_names_time_and_budget_are_parsed_from_chat():
+    dinner_id = client.post("/dinners").json()["id"]
+    client.post(f"/dinners/{dinner_id}/messages?wait=true", json={"content": "Maya, Theo and Nana at 7pm, budget of $60"})
+    state = client.get(f"/dinners/{dinner_id}").json()
+    assert state["menu"]["guests"] == ["Maya", "Theo", "Nana"] and state["menu"]["serve_time"] == "7 PM" and state["menu"]["serve_time_24h"] == "19:00"
+    assert state["menu"]["budget"] == 60.0 and state["menu"]["remaining"] == 39.56 and state["menu"]["over_budget"] is False
+    assert state["status"] == "Dinner ready"
+    events = parse_sse(client.get(f"/dinners/{dinner_id}/events?after=0&follow=false").text)
+    statuses = [event[2]["text"] for event in events if event[1] == "status.updated"]
+    assert statuses[0] == "Emailing Maya, Theo, Nana" and statuses[-1] == "Dinner ready"
 
 
-def test_unknown_dinner():
-    assert c.get("/dinners/nope").status_code == 404
-    assert c.post("/dinners/nope/messages", json={"content": "x"}).status_code == 404
-    assert c.get("/dinners/nope/events").status_code == 404
+def test_missing_guests_asks_again_without_planning():
+    dinner_id = client.post("/dinners").json()["id"]
+    client.post(f"/dinners/{dinner_id}/messages?wait=true", json={"content": "hello there?"})
+    state = client.get(f"/dinners/{dinner_id}").json()
+    assert state["menu"]["is_empty"] and state["chat"][-1]["text"].startswith("Share the guest email addresses")
+
+
+def test_demo_mode_is_labeled_and_sends_no_email(monkeypatch):
+    calls = []
+
+    async def boom(*_args, **_kwargs):
+        calls.append(1)
+        raise AssertionError("demo must not send email")
+
+    monkeypatch.setattr(mailbox, "deliver", boom)
+    demo_client = TestClient(app)
+    dinner = demo_client.post("/dinners", json={"mode": "demo"}).json()
+    assert dinner["mode"] == "demo"
+    demo_client.post(f"/dinners/{dinner['id']}/messages?wait=true", json={"content": "Start the demo"})
+    state = demo_client.get(f"/dinners/{dinner['id']}").json()
+    assert state["menu"]["courses"][0]["dish"]
+    chat = " ".join(message["text"] for message in state["chat"]).lower()
+    assert "demonstration" in chat
+    assert calls == []
+    assert state["menu"]["budget"] == 150

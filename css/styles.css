@@ -1023,3 +1023,77 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
 @media (prefers-reduced-motion: reduce) {
   .course-slot.live { animation: none; }
 }
+
+html:has(body.privacy-page) {
+  height: auto;
+  min-height: 100%;
+}
+
+body.privacy-page {
+  height: auto;
+  min-height: 100%;
+}
+
+.privacy-page .page {
+  width: min(42rem, calc(100% - 32px));
+  height: auto;
+  min-height: 100%;
+  padding: 28px 0 40px;
+  display: block;
+  overflow: visible;
+}
+
+.privacy-page h1 {
+  margin: 22px 0 14px;
+  font-size: clamp(2rem, 4vw, 2.6rem);
+  font-weight: 600;
+  line-height: 1.15;
+}
+
+.privacy-page p {
+  margin: 0 0 0.85em;
+  max-width: 68ch;
+  line-height: 1.55;
+}
+
+.privacy-page a {
+  color: var(--cream);
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
+.privacy-page a:hover {
+  color: var(--gold);
+}
+
+.privacy-page a:focus-visible {
+  color: var(--gold);
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+@media (max-width: 980px) {
+  .privacy-page .page {
+    width: min(42rem, calc(100% - 24px));
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+    padding: 24px 0 36px;
+  }
+}
+
+@media (max-width: 640px) {
+  .privacy-page .page {
+    width: calc(100% - 20px);
+    padding: 22px 0 32px;
+  }
+
+  .privacy-page h1 {
+    margin: 18px 0 12px;
+  }
+
+  .privacy-page p {
+    font-size: 16px;
+  }
+}

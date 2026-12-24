@@ -81,20 +81,32 @@
     return money(purchase || 0);
   }
 
+  function groceryListReady(state) {
+    var cart = state && state.cart;
+    var menu = state && state.menu;
+    return Boolean(menu && !menu.is_empty && cart && cart.items && cart.items.length);
+  }
+
+  function unavailablePriceNote(cart) {
+    var count = cart && cart.unpriced_count;
+    if (!count) return "";
+    var noun = count === 1 ? "item has" : "items have";
+    return count + " " + noun + " unavailable prices. Your subtotal includes priced items only.";
+  }
+
   function setRetryButtons(disabled, label) {
     retryShoppingButton.disabled = Boolean(disabled);
-    var cartRetry = document.getElementById("cart-retry");
-    if (cartRetry) {
-      cartRetry.disabled = Boolean(disabled);
-      cartRetry.textContent = label || "Retry grocery pricing";
+    var refresh = document.getElementById("cart-refresh-prices");
+    if (refresh) {
+      refresh.disabled = Boolean(disabled);
+      refresh.textContent = label || "Refresh prices";
     }
   }
 
   function retryShopping() {
     if (!dinnerId || retryingShopping) return;
     retryingShopping = true;
-    setRetryButtons(true, "Retrying grocery pricing…");
-    setStatus("Retrying grocery pricing…");
+    setRetryButtons(true, "Refreshing prices…");
     request("/dinners/" + dinnerId + "/retry-cart", { method: "POST" })
       .then(function () {
         return loadDinner(dinnerId);
@@ -200,6 +212,10 @@
       return;
     }
     if (err.scope === "shopping") {
+      if (groceryListReady(state)) {
+        clearSessionProblem();
+        return;
+      }
       showSessionProblem(err.message || "Grocery pricing needs another try. Your menu is still here.", false, "shopping");
       setWorking(Boolean(state && state.running && !(state.current_error && state.current_error.scope === "shopping")));
       return;
@@ -483,14 +499,14 @@
       : "The cart is waiting for the menu. Shopper will add ingredients here.";
     cartTotal.hidden = items.length === 0;
     if (cartExpand) cartExpand.hidden = items.length === 0;
-    var retry = document.getElementById("cart-retry");
-    var canRetry = menuReady && !pricing && (items.length === 0 || shoppingError || (cart && cart.unpriced_count));
-    if (retry) retry.hidden = !canRetry;
+    var refresh = document.getElementById("cart-refresh-prices");
+    var canRefresh = menuReady && items.length > 0 && !pricing && Boolean(cart && cart.unpriced_count);
+    if (refresh) refresh.hidden = !canRefresh;
     if (!pricing) {
       retryingShopping = false;
       setRetryButtons(false);
     } else {
-      setRetryButtons(true, "Retrying grocery pricing…");
+      setRetryButtons(true, "Refreshing prices…");
     }
     items.forEach(function (item) {
       var row = document.createElement("li");
@@ -518,8 +534,9 @@
       row.append(main, price, buy);
       cartItems.appendChild(row);
     });
-    cartNote.hidden = true;
-    cartNote.textContent = "";
+    var note = unavailablePriceNote(cart);
+    cartNote.hidden = !note;
+    cartNote.textContent = note;
     cartTotal.innerHTML = "";
     var summary = purchaseSummary(cart);
     var label = document.createElement("span");
@@ -588,9 +605,9 @@
     var summary = purchaseSummary(cart);
     var remaining = budget == null ? null : Number(budget) - Number((cart.purchase_total != null ? cart.purchase_total : cart.total) || 0);
     var bits = [summary.label + " " + summary.amount];
-    if (summary.missing) {
-      bits.push(summary.missing);
-      bits.push("Remaining budget cannot be confirmed until those prices are filled in");
+    var note = unavailablePriceNote(cart);
+    if (note) {
+      bits.push(note);
     } else if (remaining != null) {
       bits.push("Remaining budget " + money(remaining));
     }
@@ -1345,7 +1362,7 @@
     managerInput.focus();
     managerInput.placeholder = "Tell me what to change, then confirm again.";
   });
-  document.getElementById("cart-retry").addEventListener("click", function () {
+  document.getElementById("cart-refresh-prices").addEventListener("click", function () {
     retryShopping();
   });
 

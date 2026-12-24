@@ -229,7 +229,14 @@ def test_completion_messages_appear_once():
     second = [message["text"] for message in dinners.state(dinner_id)["chat"] if "Merry Christmas" in message["text"]]
     assert len(second) == 1
     assert "48.62" not in first[0]
+    assert "priced subtotal" in first[0]
     assert "cannot confirm the dinner is within budget" in first[0]
+    dinners.set_cart_item(dinner_id, "other", "Salt", "1 canister", 1.28, "Walmart", None, price_status="estimated")
+    assert complete.maybe_complete(dinner_id) is True
+    updated = [message["text"] for message in dinners.state(dinner_id)["chat"] if "Merry Christmas" in message["text"]]
+    assert len(updated) == 1
+    assert "cannot confirm the dinner is within budget" not in updated[0]
+    assert "estimated at" in updated[0]
 
 
 def test_refresh_state_has_no_stale_error_after_ready():

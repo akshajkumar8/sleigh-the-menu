@@ -231,6 +231,8 @@ async def _after_turn(did: str) -> None:
     if current and current.get("scope") == "shopping":
         grocery.fill_cart_from_recipes(did)
         grocery.apply_fallback_prices(did)
+        if complete.cart_ready(did):
+            complete.maybe_complete(did)
         return
     if launch_flow and grocery.menu_and_recipes_ready(did):
         grocery.fill_cart_from_recipes(did)
@@ -243,12 +245,6 @@ async def _after_turn(did: str) -> None:
         grocery.apply_fallback_prices(did)
         if complete.cart_ready(did):
             complete.maybe_complete(did)
-            dinners.set_error(
-                did,
-                "Grocery pricing did not finish. Your menu and grocery list are still here.",
-                scope="shopping",
-                retry="retry-cart",
-            )
             return
         dinners.set_workflow(did, "finding_groceries")
         dinners.set_status(did, "Grocery pricing needs another try")
@@ -270,11 +266,12 @@ async def _handle_run_error(did: str, exc: BaseException, detail: str | None = N
         grocery.apply_fallback_prices(did)
         if complete.cart_ready(did):
             complete.maybe_complete(did)
-        dinners.set_workflow(did, "dinner_ready" if complete.cart_ready(did) else "finding_groceries")
-        dinners.set_status(did, "Grocery pricing needs another try" if not complete.cart_ready(did) else "Dinner ready")
+            return
+        dinners.set_workflow(did, "finding_groceries")
+        dinners.set_status(did, "Grocery pricing needs another try")
         dinners.set_error(
             did,
-            "Grocery pricing hit a temporary problem. Your menu and grocery list are still here.",
+            "Grocery pricing hit a temporary problem. Your menu is still here.",
             scope="shopping",
             retry="retry-cart",
             detail=text,

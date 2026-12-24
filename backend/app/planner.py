@@ -86,29 +86,25 @@ def _settle_pricing(did: str, result: dict, started: float) -> dict:
     error = result.get("error")
     if ready:
         complete.maybe_complete(did)
+        log.info("shop_job complete dinner=%s duration_ms=%.1f unpriced=%s error=%s", did, duration_ms, cart.get("unpriced_count", 0), bool(error))
+        return {"ok": True, "stage": "shopping", "cart_items": len(cart["items"]), "unpriced_count": cart.get("unpriced_count", 0), "fallback": bool(error)}
     if error:
         kind = classify_model_error(RuntimeError(str(error)))
         log.warning("shop_job failure dinner=%s kind=%s duration_ms=%.1f", did, kind, duration_ms)
-        if ready and not cart.get("unpriced_count"):
-            log.info("shop_job complete dinner=%s duration_ms=%.1f fallback=1 unpriced=0", did, duration_ms)
-            return {"ok": True, "stage": "shopping", "cart_items": len(cart["items"]), "unpriced_count": 0, "fallback": True}
-        dinners.set_workflow(did, "dinner_ready" if ready else "finding_groceries")
-        dinners.set_status(did, "Dinner ready" if ready else "Grocery pricing needs another try")
+        dinners.set_workflow(did, "finding_groceries")
+        dinners.set_status(did, "Grocery pricing needs another try")
         dinners.set_error(
             did,
-            "Grocery pricing hit a temporary problem. Your menu and grocery list are still here.",
+            "Grocery pricing hit a temporary problem. Your menu is still here.",
             scope="shopping",
             retry="retry-cart",
             detail=str(error)[:240],
         )
         return {"ok": False, "stage": "shopping", "error": error, "kind": kind, "cart_items": len(cart["items"])}
-    if ready:
-        log.info("shop_job complete dinner=%s duration_ms=%.1f unpriced=%s", did, duration_ms, cart.get("unpriced_count", 0))
-        return {"ok": True, "stage": "shopping", "cart_items": len(cart["items"]), "unpriced_count": cart.get("unpriced_count", 0)}
     dinners.set_status(did, "Grocery pricing needs another try")
     dinners.set_error(
         did,
-        "Grocery pricing did not finish. Your menu and grocery list are still here.",
+        "Grocery pricing did not finish. Your menu is still here.",
         scope="shopping",
         retry="retry-cart",
     )
@@ -175,7 +171,9 @@ def recover_interrupted_jobs() -> int:
     for did in dinners.dinner_ids():
         workflow = dinners.workflow(did)
         locked = dinners.shop_job_locked(did)
-        if not locked and workflow not in {"finding_groceries", "preparing_menu"}:
+        current = dinners.current_error(did)
+        stale_partial = workflow == "dinner_ready" and current and current.get("scope") == "shopping"
+        if not locked and workflow not in {"finding_groceries", "preparing_menu"} and not stale_partial:
             continue
         dinners.release_shop_job(did)
         menu_ready = grocery.menu_and_recipes_ready(did)
@@ -185,13 +183,6 @@ def recover_interrupted_jobs() -> int:
             cart = dinners.cart_state(did)
             if complete.cart_ready(did):
                 complete.maybe_complete(did)
-                if cart.get("unpriced_count"):
-                    dinners.set_error(
-                        did,
-                        "Grocery pricing was interrupted. Your menu and grocery list are still here.",
-                        scope="shopping",
-                        retry="retry-cart",
-                    )
                 recovered += 1
                 log.info("shop_job recovered dinner=%s stage=shopping", did)
                 continue
@@ -207,6 +198,13 @@ def recover_interrupted_jobs() -> int:
                 recovered += 1
                 log.info("shop_job recovered dinner=%s stage=shopping", did)
                 continue
+        if workflow == "dinner_ready" and current and current.get("scope") == "shopping" and complete.cart_ready(did):
+            grocery.fill_cart_from_recipes(did)
+            grocery.apply_fallback_prices(did)
+            complete.maybe_complete(did)
+            recovered += 1
+            log.info("shop_job recovered dinner=%s stage=partial_pricing", did)
+            continue
         if workflow == "preparing_menu":
             dinners.set_error(
                 did,

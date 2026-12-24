@@ -127,6 +127,11 @@ def test_unknown_prices_stay_unavailable_after_failed_search(monkeypatch):
     assert saffron["price"] is None
     assert saffron["price_status"] == "unavailable"
     assert state["status"] == "Dinner ready"
-    assert state["current_error"]["retry"] == "retry-cart"
+    assert state["current_error"] is None
     assert all(course["cost"] not in (0, 0.0) for course in state["menu"]["courses"])
+    chat = " ".join(message["text"] for message in state["chat"])
+    hq = " ".join(item["text"] for item in state["hq"])
+    assert "priced subtotal" in chat.lower()
+    assert "cannot confirm the dinner is within budget" in chat
+    assert "unavailable prices" in hq.lower()
     monkeypatch.setattr(settings, "mock_llm", True)

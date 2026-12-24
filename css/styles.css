@@ -747,9 +747,14 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
   color: #fff8f2;
 }
 
-.cart-note[hidden], .cart-total[hidden], .cart-retry[hidden], #cart-retry[hidden] { display: none; }
+.cart-note[hidden], .cart-total[hidden], #cart-refresh-prices[hidden] { display: none; }
 
-#cart-retry { margin-top: 10px; width: 100%; }
+#cart-refresh-prices {
+  display: block;
+  margin: 0 20px 16px;
+  color: #9d2436;
+  font-size: 13px;
+}
 
 .invite-confirm {
   margin: 8px 0 0;

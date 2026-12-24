@@ -254,6 +254,37 @@ def add_chat(did: str, role: str, author: str, text: str, quick: bool = False) -
     return m
 
 
+def replace_chat_text(did: str, message_n: int, text: str) -> None:
+    _x("UPDATE chat SET text=? WHERE dinner_id=? AND n=?", (text, did, message_n))
+    emit(did, "status.updated", {"text": public_status(did)})
+
+
+def replace_hq_text(did: str, message_n: int, text: str) -> None:
+    _x("UPDATE hq SET text=? WHERE dinner_id=? AND n=?", (text, did, message_n))
+    emit(did, "status.updated", {"text": public_status(did)})
+
+
+def last_completion_chat(did: str) -> tuple[int, str] | None:
+    rows = _q(
+        "SELECT n, text FROM chat WHERE dinner_id=? AND role='assistant' AND author='Chef Santa' ORDER BY n DESC",
+        (did,),
+    )
+    for n, text in rows:
+        lowered = (text or "").lower()
+        if "merry christmas" in lowered and ("shopping list" in lowered or "four courses" in lowered):
+            return int(n), text
+    return None
+
+
+def last_completion_shopper(did: str) -> tuple[int, str] | None:
+    rows = _q("SELECT n, text FROM hq WHERE dinner_id=? AND bot='shopper' ORDER BY n DESC", (did,))
+    for n, text in rows:
+        lowered = (text or "").lower()
+        if "shopping list" in lowered and ("priced" in lowered or "estimated total" in lowered or "unavailable" in lowered):
+            return int(n), text
+    return None
+
+
 def post_hq(did: str, bot: str, text: str) -> dict:
     last = _q("SELECT bot, text FROM hq WHERE dinner_id=? ORDER BY n DESC LIMIT 1", (did,))
     if last and last[0][0] == bot and last[0][1] == text:

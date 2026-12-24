@@ -29,6 +29,12 @@ def cart_ready(did: str) -> bool:
     return bool(cart["items"]) and {"starter", "main", "side", "dessert"} <= courses
 
 
+def _unavailable_clause(count: int) -> str:
+    noun = "item" if count == 1 else "items"
+    verb = "has" if count == 1 else "have"
+    return f"{count} {noun} {verb} unavailable prices"
+
+
 def completion_chat(did: str) -> str:
     details = dinners.dinner_details(did)
     menu = dinners.menu(did)
@@ -37,18 +43,17 @@ def completion_chat(did: str) -> str:
     diners = details.get("diner_count") or menu.get("guest_count") or 2
     diner_word = "diner" if diners == 1 else "diners"
     budget = menu.get("budget")
-    if cart.get("unpriced_count"):
+    total = cart.get("purchase_total") or 0
+    unpriced = int(cart.get("unpriced_count") or 0)
+    if unpriced:
         price = (
-            f"The shopping list has {len(cart['items'])} items. "
-            f"{cart['unpriced_count']} required ingredient"
-            f"{'s' if cart['unpriced_count'] != 1 else ''} still "
-            f"{'have' if cart['unpriced_count'] != 1 else 'has'} no reliable price, "
-            "so I cannot confirm the dinner is within budget yet."
+            f"I've put together four courses and a shopping list with a priced subtotal of {_money(total)}. "
+            f"{_unavailable_clause(unpriced)}, so I cannot confirm the dinner is within budget yet."
         )
     else:
-        price = f"I've put together four courses and a shopping list estimated at {_money(cart['purchase_total'])}"
+        price = f"I've put together four courses and a shopping list estimated at {_money(total)}"
         if budget is not None:
-            remaining = round(float(budget) - float(cart["purchase_total"]), 2)
+            remaining = round(float(budget) - float(total), 2)
             price += f", leaving {_money(remaining)} of your {_money(budget)} budget"
         price += "."
     return (
@@ -59,16 +64,36 @@ def completion_chat(did: str) -> str:
 
 def completion_shopper(did: str) -> str:
     cart = dinners.cart_state(did)
-    if cart.get("unpriced_count"):
+    total = cart.get("purchase_total") or 0
+    unpriced = int(cart.get("unpriced_count") or 0)
+    if unpriced:
         return (
             f"Your shopping list has {len(cart['items'])} items. "
-            f"The estimated priced total is {_money(cart['purchase_total'])}, "
-            f"and {cart['unpriced_count']} required ingredients still have no reliable price."
+            f"The priced subtotal is {_money(total)}. "
+            f"{_unavailable_clause(unpriced)}."
         )
     return (
         f"Your shopping list is ready with {len(cart['items'])} items "
-        f"and an estimated total of {_money(cart['purchase_total'])}."
+        f"and an estimated total of {_money(total)}."
     )
+
+
+def _sync_completion_messages(did: str) -> None:
+    chat = completion_chat(did)
+    shopper = completion_shopper(did)
+    existing_chat = dinners.last_completion_chat(did)
+    existing_shopper = dinners.last_completion_shopper(did)
+    if existing_chat:
+        if existing_chat[1] != chat:
+            dinners.replace_chat_text(did, existing_chat[0], chat)
+    else:
+        dinners.add_chat(did, "assistant", "Chef Santa", chat)
+    if existing_shopper:
+        if existing_shopper[1] != shopper:
+            dinners.replace_hq_text(did, existing_shopper[0], shopper)
+    else:
+        dinners.post_hq(did, "shopper", shopper)
+        dinners.post_hq(did, "chef_santa", "All four courses are ready to review. Merry Christmas!")
 
 
 def maybe_complete(did: str, *, announce: bool = True) -> bool:
@@ -78,11 +103,13 @@ def maybe_complete(did: str, *, announce: bool = True) -> bool:
     dinners.set_workflow(did, "dinner_ready")
     dinners.set_status(did, "Dinner ready")
     revision = dinners.revision(did)
-    if dinners.completion_revision(did) == revision:
-        return True
+    already = dinners.completion_revision(did) == revision
     if announce:
-        dinners.add_chat(did, "assistant", "Chef Santa", completion_chat(did))
-        dinners.post_hq(did, "shopper", completion_shopper(did))
-        dinners.post_hq(did, "chef_santa", "All four courses are ready to review. Merry Christmas!")
+        if already:
+            _sync_completion_messages(did)
+        else:
+            dinners.add_chat(did, "assistant", "Chef Santa", completion_chat(did))
+            dinners.post_hq(did, "shopper", completion_shopper(did))
+            dinners.post_hq(did, "chef_santa", "All four courses are ready to review. Merry Christmas!")
     dinners.set_completion_revision(did, revision)
     return True

@@ -153,3 +153,25 @@ def test_interrupted_shopping_job_recovers_after_restart():
     assert all(item["price_status"] != "verified" for item in state["cart"]["items"])
     assert complete.cart_ready(dinner_id) is True
     assert state["status"] == "Dinner ready"
+    assert state["current_error"] is None
+
+
+def test_missing_grocery_list_keeps_pricing_error_visible(monkeypatch):
+    monkeypatch.setattr(settings, "mock_llm", False)
+
+    async def fake_run(did, bot_id, prompt):
+        return {"error": "RateLimitError: Error code: 429"}
+
+    monkeypatch.setattr(planner, "_run_bot", fake_run)
+    dinner_id = dinners.create(mode="live")
+    dinners.set_course(dinner_id, "starter", dish="Salad", minutes=20, cost=5)
+    dinners.set_course(dinner_id, "main", dish="Pasta", minutes=30, cost=8)
+    dinners.set_course(dinner_id, "side", dish="Beans", minutes=15, cost=4)
+    dinners.set_course(dinner_id, "dessert", dish="Cake", minutes=25, cost=6)
+    dinners.set_workflow(dinner_id, "finding_groceries")
+    asyncio.run(runner.submit(dinner_id, "Retry grocery pricing from the current menu.", wait=True, job="shop"))
+    state = dinners.state(dinner_id)
+    assert state["cart"]["items"] == []
+    assert state["current_error"]["scope"] == "shopping"
+    assert state["current_error"]["retry"] == "retry-cart"
+    monkeypatch.setattr(settings, "mock_llm", True)

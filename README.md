@@ -1,27 +1,35 @@
 # Sleigh the Menu
 
-Sleigh the Menu is a multi-agent application that plans Christmas dinner from a single conversation. Powered by Grok and AgentMail, four AI agents coordinate guest invitations, interpret dietary preferences, generate personalized recipes, and assemble a grocery list within the host's budget. Originally built at the 1Password x Grok Bot Santa's Agentathon in San Francisco.
+Sleigh the Menu is a multi-agent AI application that plans Christmas dinner from a single conversation. Powered by Grok and AgentMail, four AI agents coordinate guest invitations, interpret dietary preferences, generate personalized recipes, and assemble a budget-aware grocery list.
+
+Originally built by [Akshaj Kumar](https://github.com/akshajkumar8) and [Datt Patel](https://github.com/dattpatel99) at the **1Password × Grok Bot Santa's Agentathon** in San Francisco in December 2026.
+
+**[Try Sleigh the Menu](https://sleigh-the-menu-production.up.railway.app)** · [Original Hackathon Repository](https://github.com/dattpatel99/hackathon-santa)
 
 ![Sleigh the Menu – Completed Christmas dinner with AI-generated recipes and grocery cart](./dinner-overview.png)
 
 ## Problem
 
-Holiday dinner planning has to account for several guests at once: who is coming, what they cannot eat, what they prefer, and what still needs to be bought. Those details usually arrive as unstructured email replies. A useful planner has to collect them, keep confirmed allergies separate from preferences, and produce a menu the host can actually cook and shop for.
+Planning a holiday dinner involves coordinating invitations, tracking RSVPs, accommodating dietary restrictions, choosing recipes, and shopping within a budget. Much of that information arrives through unstructured conversations and email replies.
+
+Sleigh the Menu brings these tasks together in a single application. The host describes their dinner, guests respond by email, and four specialized AI agents work together to produce a personalized menu and grocery list.
 
 ## Features
 
-- Host chat with Chef Santa for guest emails, date, time, cuisine, and budget
-- Invitation confirmation before any live email is sent
-- Guest replies collected through AgentMail
-- Dietary extraction that keeps allergies, denials, severity, and enjoyed foods distinct
-- Four-course menu with recipes, measurements, and source links when available
-- Grocery cart with estimated prices, pantry marking, and retailer search links
-- Demonstration mode that needs no API keys and sends no email
-- Browser-session isolation, dinner deletion, and a privacy page
+- **Conversational planning** — Specify guests, serving time, cuisine, and budget through a conversation with Chef Santa.
+- **Automated invitations** — Send individual email invitations and collect guest responses through AgentMail.
+- **Dietary preference extraction** — Distinguish confirmed allergies, severity, dietary restrictions, preferences, and dislikes from natural language replies.
+- **Personalized menus** — Generate four-course menus with ingredient measurements, cooking instructions, preparation times, and recipe sources when available.
+- **Grocery planning** — Consolidate ingredients across recipes, estimate purchase costs, and provide retailer search links.
+- **Pantry management** — Mark ingredients already on hand and automatically adjust estimated purchase costs.
+- **Real-time updates** — Follow agent activity and dinner progress through Server-Sent Events.
+- **Persistent sessions** — Return to an existing dinner without losing guest responses, recipes, or grocery selections.
+- **Privacy and abuse prevention** — Browser-session isolation, host email verification, Cloudflare Turnstile, rate limiting, and automatic data expiration.
+- **Demo mode** — Explore the complete planning experience without API keys or real emails.
 
 ## Architecture
 
-Sleigh the Menu uses four AI agents powered by Grok. The FastAPI backend coordinates their workflows, persists dinner state in SQLite, and streams real-time updates to the frontend through Server-Sent Events (SSE).
+Sleigh the Menu uses four specialized AI agents powered by Grok. The FastAPI backend coordinates their workflows, persists dinner state in SQLite, and streams real-time updates to the frontend through Server-Sent Events (SSE).
 
 ```mermaid
 flowchart TD
@@ -46,137 +54,269 @@ flowchart TD
     D --> J
     D --> K
 ```
+
 | Agent | Responsibility |
 | --- | --- |
-| **Chef Santa** | Coordinates the dinner planning workflow and communicates with the host. |
+| **Chef Santa** | Communicates with the host, collects dinner requirements, and reports progress. |
 | **Communicator** | Manages guest invitations, responses, and dietary preferences. |
 | **Chef** | Generates personalized four-course menus and structured recipes. |
-| **Shopper** | Consolidates ingredients, estimates grocery costs, and provides retailer search links. |
+| **Shopper** | Estimates grocery costs and provides retailer search links for recipe ingredients. |
 
-## Technology stack
+### Workflow
 
-- Static frontend: HTML, CSS, and JavaScript
-- Backend: Python, FastAPI, SQLite, and Server-Sent Events
-- Model: xAI Grok (`grok-4.7`)
-- Email: AgentMail
-- Tests: pytest
+1. The host describes the dinner and provides guest email addresses.
+2. The host verifies their email and confirms the guest list.
+3. Communicator sends individual invitations through AgentMail.
+4. Incoming replies are matched to their original invitations and processed into structured guest profiles.
+5. Chef generates a personalized four-course menu based on the confirmed dinner requirements.
+6. The backend consolidates recipe ingredients, and Shopper estimates grocery costs.
+7. The host reviews recipes, adjusts pantry selections, and explores retailer links.
 
-## Local installation
+### Reliability
+
+- Invitation-specific reply matching prevents historical guest responses from being reused across dinners.
+- Signed webhooks and message deduplication support reliable email processing.
+- Centralized retry handling manages temporary API failures and rate limits.
+- Grocery pricing uses a fallback catalog when live searches are unavailable.
+- Completed menus and grocery lists remain accessible when pricing is incomplete.
+- Shopping retries preserve existing recipes and pantry selections.
+
+## Technology Stack
+
+| Component | Technology |
+| --- | --- |
+| Frontend | HTML, CSS, JavaScript |
+| Backend | Python, FastAPI, Pydantic |
+| AI | xAI Grok (`grok-4.7`) |
+| Email | AgentMail, webhooks |
+| Database | SQLite |
+| Real-time communication | Server-Sent Events (SSE) |
+| Security | Cloudflare Turnstile, email verification, signed webhooks |
+| Deployment | Railway, Docker |
+| Testing | pytest |
+
+## Demo and Live Modes
+
+### Demo Mode
+
+Demo mode uses fictional guests and a scripted dinner planning workflow. It requires no API keys, sends no emails, and makes no paid model calls.
+
+New visitors start in Demo mode.
+
+### Live Mode
+
+Live mode uses Grok for dinner planning and AgentMail for guest communication.
+
+Hosts verify their email address before sending invitations. Successful verification is remembered for 30 days on the same browser. Every new dinner still requires explicit invitation confirmation.
+
+Guest responses are processed independently for each dinner. Hosts can wait for additional replies or proceed with the available information.
+
+## Getting Started
+
+### Prerequisites
+
+- Python 3
+- pip
+- An xAI API key for live AI planning
+- An AgentMail API key for live email communication
+
+API keys are optional when using Demo mode.
+
+### Installation
+
+Clone the repository.
+
+```bash
+git clone https://github.com/akshajkumar8/sleigh-the-menu.git
+cd sleigh-the-menu
+```
+
+Create a virtual environment and install dependencies.
 
 ```bash
 cd backend
 python3 -m venv .venv
-. .venv/bin/activate
+source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 ```
 
-To run the backend test suite from a clean checkout, install the development requirements instead:
+Configure `backend/.env` with the appropriate credentials if using Live mode.
 
-```bash
-cd backend
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -r requirements-dev.txt
-```
+### Run Locally
 
-Start the backend from `backend/`:
+Start the FastAPI backend from `backend/`.
 
 ```bash
 PYTHONPATH=. .venv/bin/uvicorn app.main:app --port 8000
 ```
 
-In another terminal, from the repository root:
+Open [http://localhost:8000](http://localhost:8000) to access the application.
+
+Alternatively, start the standalone frontend from the repository root in a second terminal.
 
 ```bash
 python3 serve_frontend.py
 ```
 
-Open [http://localhost:4173](http://localhost:4173). The backend can also serve the page at [http://localhost:8000](http://localhost:8000). Use `?new` to start a fresh dinner.
+Open [http://localhost:4173](http://localhost:4173).
 
-## Environment variables
+Append `?new` to the application URL to start a fresh dinner.
 
-Copy `backend/.env.example` to `backend/.env`. Do not commit `.env`.
+## Configuration
+
+Copy `backend/.env.example` to `backend/.env` for local development. Never commit credentials or environment files containing secrets.
+
+### Core Environment Variables
 
 | Variable | Purpose |
-|---|---|
-| `XAI_API_KEY` | Required for live Grok planning |
-| `XAI_MODEL` | Defaults to `grok-4.7` |
+| --- | --- |
+| `XAI_API_KEY` | API key for live Grok planning |
+| `XAI_MODEL` | Model identifier, defaults to `grok-4.7` |
 | `XAI_BASE_URL` | Defaults to `https://api.x.ai/v1` |
-| `AGENTMAIL_API_KEY` | Required for live invitations and replies |
-| `AGENTMAIL_INBOX_ID` | Optional existing inbox id |
+| `AGENTMAIL_API_KEY` | API key for live invitations and replies |
+| `AGENTMAIL_INBOX_ID` | Existing AgentMail inbox identifier |
 | `AGENTMAIL_USERNAME` | Defaults to `chefsanta` |
 | `AGENTMAIL_DISPLAY_NAME` | Defaults to `Chef Santa` |
-| `AGENTMAIL_WEBHOOK_SECRET` | Required for public webhook delivery |
-| `AGENTMAIL_MOCK` | `1` records mail locally and does not call AgentMail |
-| `MOCK_LLM` | `1` runs the scripted demonstration planner |
-| `DB_PATH` | SQLite path, default `sessions.db`. On Railway use `/data/sessions.db`. |
-| `PUBLIC_DEPLOYMENT` | `1` enables public defaults, secure cookies, and webhook-secret enforcement |
-| `PUBLIC_BASE_URL` | Public HTTPS origin, for example `https://your-app.up.railway.app` |
-| `TRUST_PROXY` | `1` trusts `X-Forwarded-For` from the Railway proxy |
-| `COOKIE_SECURE` | `1` forces Secure session cookies |
-| `SESSION_SECRET` | Optional cookie and verification-code secret. If unset, one is stored in SQLite |
-| `REQUIRE_HOST_VERIFICATION` | `1` requires a host email code before live invitations |
+| `AGENTMAIL_WEBHOOK_SECRET` | Signing secret for incoming webhooks |
+| `AGENTMAIL_MOCK` | Set to `1` to simulate email delivery locally |
+| `MOCK_LLM` | Set to `1` to use the scripted planner |
+| `DB_PATH` | SQLite database path, defaults to `sessions.db` |
+| `MAIL_POLL` | Enables inbox polling when set to `1` |
+| `MAIL_POLL_SECONDS` | Inbox polling interval in seconds |
+
+<details>
+<summary><strong>Production and security configuration</strong></summary>
+
+| Variable | Purpose |
+| --- | --- |
+| `PUBLIC_DEPLOYMENT` | Enables public deployment safeguards |
+| `PUBLIC_BASE_URL` | Public HTTPS origin |
+| `CORS_ORIGINS` | Allowed frontend origins |
+| `TRUST_PROXY` | Enables trusted reverse-proxy handling |
+| `COOKIE_SECURE` | Enforces secure session cookies |
+| `SESSION_SECRET` | Secret used for session and verification security |
+| `REQUIRE_HOST_VERIFICATION` | Requires host email verification before live invitations |
 | `TURNSTILE_SITE_KEY` | Public Cloudflare Turnstile site key |
 | `TURNSTILE_SECRET_KEY` | Server-side Turnstile secret |
-| `MAX_GUESTS_PER_DINNER` | Defaults to `25` |
-| `MAX_LIVE_DINNERS_PER_HOST_PER_DAY` | Defaults to `3` |
-| `MAX_LIVE_DINNERS_PER_IP_PER_DAY` | Defaults to `8`. Public mode also applies the host daily dinner cap per IP |
-| `MAX_MESSAGES_PER_DINNER` | Defaults to `50` |
-| `MAX_CLARIFICATIONS_PER_GUEST` | Defaults to `1` |
-| `MAX_GLOBAL_EMAILS_PER_DAY` | Defaults to `90`, including verification and clarification emails |
-| `MAX_GLOBAL_MODEL_CALLS_PER_DAY` | Defaults to `400` |
-| `DINNER_RETENTION_DAYS` | Defaults to `30` |
-| `LIVE_MODE_ENABLED` | `0` turns live planning off |
-| `EMAIL_SENDING_ENABLED` | `0` turns outbound email off |
-| `DEMO_ONLY` | `1` forces demonstration mode |
-| `MAIL_POLL` | `1` keeps local inbox polling enabled |
+| `DINNER_RETENTION_DAYS` | Dinner retention period, defaults to `30` |
+| `LIVE_MODE_ENABLED` | Set to `0` to disable live planning |
+| `EMAIL_SENDING_ENABLED` | Set to `0` to disable outbound email |
+| `DEMO_ONLY` | Set to `1` to restrict the application to Demo mode |
 
-If AgentMail is missing, live mode reports a configuration error and does not try another email provider.
+</details>
 
-## Public deployment
+<details>
+<summary><strong>Rate limits and usage controls</strong></summary>
 
-The production service is one FastAPI process that serves the Christmas page, API, and Server-Sent Events. Railway should use the root `Dockerfile`, inject `PORT`, and mount a volume at `/data`. New public visitors start in Demo mode. Live mode still uses Grok and AgentMail after the host confirms invitations.
+| Variable | Configured limit |
+| --- | --- |
+| `MAX_GUESTS_PER_DINNER` | 25 |
+| `MAX_LIVE_DINNERS_PER_HOST_PER_DAY` | 3 |
+| `MAX_LIVE_DINNERS_PER_IP_PER_DAY` | 8 |
+| `MAX_MESSAGES_PER_DINNER` | 50 |
+| `MAX_CLARIFICATIONS_PER_GUEST` | 1 |
+| `MAX_GLOBAL_EMAILS_PER_DAY` | 90 |
+| `MAX_MODEL_CALLS_PER_DINNER` | 40 |
+| `MAX_GLOBAL_MODEL_CALLS_PER_DAY` | 400 |
+| `MAX_VERIFICATION_ATTEMPTS_PER_HOUR` | 8 |
+| `MAX_VERIFICATION_EMAILS_PER_HOUR` | 4 |
+| `MAX_RECIPIENT_INVITES_PER_DAY` | 3 |
 
-AgentMail webhook URL: `https://<your-public-host>/webhooks/agentmail`. In the AgentMail Console, create a webhook for that HTTPS URL, subscribe only to `message.received`, and copy the endpoint signing secret into `AGENTMAIL_WEBHOOK_SECRET`. The secret starts with `whsec_`. The server verifies Svix headers `svix-id`, `svix-timestamp`, and `svix-signature` against the raw body, deduplicates on payload `event_id`, and returns `204` before processing so delivery stays inside AgentMail's 15-second window. Local development can keep inbox polling enabled. After a restart, polling and webhook retries recover delayed replies without applying the same `message_id` twice.
+Verification and clarification emails count toward the global email allowance. Additional public deployment safeguards may further restrict usage.
 
-Cloudflare Turnstile is required for public live verification. Create a Turnstile widget for the public hostname, then set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. The browser renders the widget; the server verifies the token with Cloudflare before sending a host verification email.
+</details>
 
-## Demo mode and live mode
+## Deployment
 
-**Demo mode** uses the scripted planner. It needs no API keys, sends no email, and uses fictional guests.
+The application is deployed on Railway using Docker. A single FastAPI process serves the frontend, REST API, and Server-Sent Events.
 
-**Live mode** needs `XAI_API_KEY` for planning. Real invitations also need `AGENTMAIL_API_KEY`. The host must confirm the guest list before invitations are sent. Guest replies are interpreted, then merged into the stored guest profile. Confirmed allergens stay excluded even when severity is unknown.
+**Live application:** [sleigh-the-menu-production.up.railway.app](https://sleigh-the-menu-production.up.railway.app)
+
+<details>
+<summary><strong>Railway deployment instructions</strong></summary>
+
+### Railway
+
+1. Connect the GitHub repository to a Railway service.
+2. Use the root `Dockerfile` and allow Railway to inject `PORT`.
+3. Mount a persistent volume at `/data`.
+4. Set `DB_PATH=/data/sessions.db`.
+5. Configure the production environment variables.
+6. Set the health check path to `/health`.
+7. Generate a public HTTPS domain.
+
+The deployment uses a single worker with persistent SQLite storage.
+
+### AgentMail
+
+Create a webhook in the AgentMail Console using the following endpoint.
+
+```text
+https://<your-public-host>/webhooks/agentmail
+```
+
+Subscribe to `message.received` and store the endpoint signing secret in `AGENTMAIL_WEBHOOK_SECRET`.
+
+The backend verifies webhook signatures against the raw request body, deduplicates incoming events, and acknowledges delivery before processing guest responses asynchronously.
+
+Inbox polling can also be enabled to recover delayed messages.
+
+### Cloudflare Turnstile
+
+Create a Turnstile widget for the public hostname and configure `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`.
+
+The production application uses Invisible Turnstile to perform background verification before sending host verification emails.
+
+</details>
 
 ## Testing
 
-Backend tests force mock mode, blank live keys, and do not call Grok or AgentMail:
+The backend test suite covers dinner workflows, guest response isolation, dietary extraction, email processing, grocery calculations, session management, rate limiting, and failure recovery.
+
+Install the development dependencies and run the tests from the repository root.
 
 ```bash
 cd backend
-.venv/bin/pytest -q
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+pytest -q
 ```
 
-## Privacy and dietary limitations
+Tests use mocked AI and email services to avoid paid API calls and real email delivery.
 
-Guest emails, replies, and dietary notes are stored with the dinner and are visible only to the browser session that created it. Delete this dinner removes that dinner's stored records.
+## Privacy and Limitations
 
-Dietary extraction is assistive. It can miss an unusual phrasing, and it is not a substitute for confirming restrictions with guests. The host should review the menu, recipes, and grocery labels before cooking or serving.
+### Guest Privacy
 
-## Grocery pricing limitations
+Dinner records are isolated by browser session. Guest invitations are sent individually, and guest email addresses and dietary notes are not shared with other guests.
 
-Cart prices are estimates from search results or demonstration fixtures. Some required items may have no price. Retailer links open search pages unless a verified product page is available. The app does not buy groceries or place orders.
+Dinner records are retained for 30 days by default. Hosts can delete their dinner using the application's deletion controls.
+
+See the [Privacy Policy](https://sleigh-the-menu-production.up.railway.app/privacy.html) for additional details.
+
+### Dietary Information
+
+Dietary extraction assists with meal planning and may misinterpret unusual or ambiguous replies. Hosts should confirm dietary restrictions with guests and review ingredients, packaging, and cross-contact risks before serving.
+
+### Grocery Pricing
+
+Grocery prices are estimates obtained from live searches, a fallback price catalog, or demonstration fixtures. Some ingredients may have unavailable prices.
+
+When pricing is incomplete, the application displays a subtotal for priced items and identifies the number of remaining unpriced ingredients.
+
+Retailer links open search results unless a verified product page is available. The application does not purchase groceries or place orders.
 
 ## Contributors
 
-Originally developed by [Akshaj Kumar](https://github.com/akshajkumar8) and [Datt Patel](https://github.com/dattpatel99) at the 1Password × Grok Bot Santa's Agentathon in San Francisco in December 2026.
+| Contributor | Contributions |
+| --- | --- |
+| [Akshaj Kumar](https://github.com/akshajkumar8) | Original frontend and user experience, followed by full-stack development, AgentMail integration, dietary extraction, recipe generation, grocery planning, testing, and production deployment. |
+| [Datt Patel](https://github.com/dattpatel99) | Original backend architecture, agent integration, email connectivity, grocery search, credential management, and end-to-end testing. |
 
-Following the hackathon, Akshaj continued development of Sleigh the Menu, adding AgentMail integration, automated guest response processing, dietary preference extraction, personalized recipes, and budget-aware grocery planning.
-
-The original prototype used 1Password for credential management.
-
-[Original hackathon repository](https://github.com/dattpatel99/hackathon-santa)
+The original hackathon prototype used 1Password for credential management. Following the Agentathon, Akshaj continued development and deployed the application on Railway.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.

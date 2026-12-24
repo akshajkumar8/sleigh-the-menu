@@ -6,6 +6,8 @@ Sleigh the Menu is a multi-agent application that plans Christmas dinner from a 
 
 Holiday dinner planning has to account for several guests at once: who is coming, what they cannot eat, what they prefer, and what still needs to be bought. Those details usually arrive as unstructured email replies. A useful planner has to collect them, keep confirmed allergies separate from preferences, and produce a menu the host can actually cook and shop for.
 
+![Sleigh the Menu – Completed Christmas dinner with AI-generated recipes and grocery cart](./dinner-overview.png)
+
 ## Features
 
 - Host chat with Chef Santa for guest emails, date, time, cuisine, and budget

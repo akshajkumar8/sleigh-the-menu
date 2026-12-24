@@ -62,6 +62,8 @@ with _lock:
         ("workflow", "TEXT"), ("invites_confirmed", "INTEGER"), ("updated", "REAL"), ("model_calls", "INTEGER"),
         ("cuisine", "TEXT"), ("diner_count", "INTEGER"), ("host_attending", "INTEGER"), ("revision", "INTEGER"),
         ("timezone", "TEXT"), ("current_error", "TEXT"), ("completion_revision", "INTEGER"),
+        ("host_email", "TEXT"), ("host_verified", "INTEGER"), ("proceed_available", "INTEGER"),
+        ("message_count", "INTEGER"),
     ):
         if col not in cols:
             _db.execute(f"ALTER TABLE dinners ADD COLUMN {col} {decl}")
@@ -731,6 +733,8 @@ def state(did: str) -> dict:
         "cuisine": details.get("cuisine"),
         "diner_count": details.get("diner_count"),
         "confirmation": confirmation_payload(did),
+        "host_verification": __import__("app.hostverify", fromlist=["public_state"]).public_state(did),
+        "can_proceed": can_proceed(did),
         "menu": menu(did),
         "guests": guest_list(did),
         "cart": cart_state(did),
@@ -884,6 +888,17 @@ def mail_seen(message_id: str) -> bool:
     return bool(_q("SELECT 1 FROM processed_mail WHERE message_id=?", (message_id,)))
 
 
+def claim_mail(message_id: str, dinner_id: str | None = None) -> bool:
+    """Atomically record a mail or webhook id. Returns False when it was already claimed."""
+    with _lock:
+        cur = _db.execute(
+            "INSERT OR IGNORE INTO processed_mail (message_id,dinner_id,ts) VALUES (?,?,?)",
+            (message_id, dinner_id, time.time()),
+        )
+        _db.commit()
+        return cur.rowcount == 1
+
+
 def mark_mail(message_id: str, dinner_id: str | None):
     _x("INSERT OR IGNORE INTO processed_mail (message_id,dinner_id,ts) VALUES (?,?,?)", (message_id, dinner_id, time.time()))
 
@@ -904,6 +919,46 @@ def delete_dinner(did: str):
 
 def confirm_invites(did: str):
     _x("UPDATE dinners SET invites_confirmed=1, workflow=?, updated=? WHERE id=?", ("sending", time.time(), did))
+
+
+def host_message_count(did: str) -> int:
+    row = _q("SELECT COUNT(*) FROM chat WHERE dinner_id=? AND role='user'", (did,))
+    return int(row[0][0]) if row else 0
+
+
+def can_proceed(did: str) -> bool:
+    if mode(did) == "demo" or workflow(did) not in {"awaiting_replies", "reviewing_preferences", "awaiting_clarification"}:
+        return False
+    guests = guest_list(did)
+    if not guests:
+        return False
+    replied = [g for g in guests if g["status"] == "replied" or g["attendance"] == "declined"]
+    pending = [g for g in guests if g not in replied]
+    return bool(replied) and bool(pending or any((g.get("reply") or {}).get("requires_clarification") for g in guests))
+
+
+def mark_proceed(did: str):
+    _x("UPDATE dinners SET proceed_available=1, updated=? WHERE id=?", (time.time(), did))
+
+
+def proceeded(did: str) -> bool:
+    row = _q("SELECT proceed_available FROM dinners WHERE id=?", (did,))
+    return bool(row and row[0][0])
+
+
+def unresolved_guest_notes(did: str) -> list[str]:
+    notes = []
+    for guest in guest_list(did):
+        name = guest.get("name") or "A guest"
+        reply = guest.get("reply") or {}
+        if guest.get("attendance") == "declined":
+            continue
+        if guest.get("status") != "replied":
+            notes.append(f"{name} has not replied, so their dietary needs are unknown.")
+        elif reply.get("requires_clarification"):
+            question = reply.get("clarification_question") or "their dietary details are still unclear"
+            notes.append(f"{name} still needs to clarify: {question}")
+    return notes
 
 
 def invites_confirmed(did: str) -> bool:

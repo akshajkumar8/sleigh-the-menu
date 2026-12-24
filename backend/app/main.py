@@ -3,14 +3,14 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from bots import BOTS, resolve
-from . import access, agentmail, dinners, mailbox, runner, store
+from . import access, agentmail, dinners, hostverify, limits, mailbox, runner, store, workflow
 from .agent import run_events
 from .settings import settings
 from .tools import REGISTRY
@@ -18,16 +18,31 @@ from .tools import REGISTRY
 ROOT = Path(__file__).resolve().parents[2]
 
 
+async def _retention_loop():
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            limits.purge_expired_dinners()
+        except Exception:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    limits.purge_expired_dinners()
     mailbox.start_poller()
+    retention = asyncio.create_task(_retention_loop())
     yield
+    retention.cancel()
 
 
 app = FastAPI(title="Sleigh the Menu", version="0.5.0", lifespan=lifespan)
+_cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+if settings.public_base_url:
+    _cors_origins.append(settings.public_base_url.strip().rstrip("/"))
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -36,11 +51,18 @@ app.add_middleware(
 
 @app.middleware("http")
 async def no_store_frontend(request: Request, call_next):
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and request.url.path != "/webhooks/agentmail":
+        if not access.origin_allowed(request):
+            return Response("Cross-origin request blocked.", status_code=403)
     response = await call_next(request)
     path = request.url.path
     if path == "/" or path.endswith((".html", ".css", ".js")):
         response.headers["Cache-Control"] = "no-store, max-age=0"
         response.headers["Pragma"] = "no-cache"
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    if settings.public_deployment:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response
 
 
@@ -51,6 +73,16 @@ class NewMessage(BaseModel):
 class NewDinner(BaseModel):
     mode: str = "live"
     host_name: str | None = None
+    turnstile_token: str | None = None
+
+
+class VerifyStart(BaseModel):
+    email: str
+    turnstile_token: str | None = None
+
+
+class VerifyConfirm(BaseModel):
+    code: str
 
 
 class NewSession(BaseModel):
@@ -94,17 +126,37 @@ def _ensure_session(request: Request, response: Response) -> str:
     token = access.read_token(request)
     if not token:
         token = access.new_token()
-        access.set_cookie(response, token)
+        access.set_cookie(response, token, request)
     return access.hash_token(token)
 
 
+@app.get("/config")
+def public_config():
+    return {
+        "default_mode": "demo" if settings.public_deployment else "live",
+        "demo_available": True,
+        "live_ready": _live_ready(),
+        "verification_required": hostverify.required(),
+        "turnstile_site_key": settings.turnstile_site_key or None,
+        "public_deployment": settings.public_deployment,
+    }
+
+
 @app.post("/dinners", status_code=201)
-def create_dinner(request: Request, response: Response, body: NewDinner | None = None):
+async def create_dinner(request: Request, response: Response, body: NewDinner | None = None):
     body = body or NewDinner()
     mode = "demo" if body.mode == "demo" or settings.demo_only else "live"
     if mode == "live" and not settings.live_mode_enabled:
         raise HTTPException(503, "Live planning is turned off. Demonstration mode is still available.")
     owner = _ensure_session(request, response)
+    ip = access.client_ip(request)
+    if mode == "live":
+        if not limits.consume("host", owner, "live_dinner", settings.daily_live_dinners):
+            raise HTTPException(429, "This host has reached today's live dinner limit.")
+        if settings.public_deployment:
+            ip_cap = min(settings.max_live_dinners_per_ip_per_day, settings.daily_live_dinners)
+            if not limits.consume("ip", ip, "live_dinner", ip_cap):
+                raise HTTPException(429, "This network has reached today's live dinner limit.")
     did = dinners.create(owner, mode)
     if body.host_name:
         dinners._x("UPDATE dinners SET host_name=? WHERE id=?", (body.host_name[:80], did))
@@ -189,6 +241,8 @@ async def dinner_message(did: str, body: NewMessage, request: Request, wait: boo
     access.require_owner(request, did)
     if len(body.content) > 4000:
         raise HTTPException(400, "That message is too long.")
+    if dinners.host_message_count(did) >= settings.max_messages_per_dinner:
+        raise HTTPException(429, "This dinner has reached its message limit.")
     msg = dinners.add_chat(did, "user", "You", body.content)
     res = await runner.submit(did, body.content, wait=wait)
     return {"dinner_id": did, "message": msg, "running": not wait, "queued": res["queued"]}
@@ -227,19 +281,53 @@ async def dinner_events(did: str, request: Request, after: int | None = None, fo
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@app.post("/dinners/{did}/verify/start")
+async def start_verification(did: str, body: VerifyStart, request: Request):
+    access.require_owner(request, did)
+    result = await hostverify.start(did, body.email, access.client_ip(request), body.turnstile_token)
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error") or "Verification could not start.")
+    return {**_state(did), "verification": result}
+
+
+@app.post("/dinners/{did}/verify/confirm")
+def confirm_verification(did: str, body: VerifyConfirm, request: Request):
+    access.require_owner(request, did)
+    result = hostverify.confirm(did, body.code, access.client_ip(request))
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error") or "Verification failed.")
+    return {**_state(did), "verification": result}
+
+
+@app.post("/dinners/{did}/proceed", status_code=202)
+async def proceed_dinner(did: str, request: Request):
+    access.require_owner(request, did)
+    note = await workflow.proceed_with_available(did)
+    dinners.add_chat(did, "assistant", "Chef Santa", note)
+    return {"dinner_id": did, "note": note, "state": _state(did)}
+
+
 @app.post("/webhooks/agentmail")
-async def agentmail_webhook(request: Request):
+async def agentmail_webhook(request: Request, background: BackgroundTasks):
+    if settings.public_deployment and not settings.agentmail_webhook_secret:
+        raise HTTPException(503, "Webhook delivery is not configured.")
     payload = await request.body()
     try:
         event = agentmail.verify_webhook(payload, dict(request.headers))
     except agentmail.AgentMailError:
         raise HTTPException(400, "Webhook signature could not be verified.")
-    await mailbox.ingest_webhook(event)
+    background.add_task(mailbox.ingest_webhook, event)
     return Response(status_code=204)
+
+
+def _legacy_sessions_allowed():
+    if settings.public_deployment:
+        raise HTTPException(404, "not found")
 
 
 @app.post("/sessions", status_code=201)
 def create_session(body: NewSession):
+    _legacy_sessions_allowed()
     bid = resolve(body.bot_id)
     if not bid:
         raise HTTPException(404, f"unknown bot_id {body.bot_id}")
@@ -248,6 +336,7 @@ def create_session(body: NewSession):
 
 @app.get("/sessions/{sid}")
 def get_session(sid: str):
+    _legacy_sessions_allowed()
     s = store.get_session(sid)
     if not s:
         raise HTTPException(404, "session not found")
@@ -256,6 +345,7 @@ def get_session(sid: str):
 
 @app.post("/sessions/{sid}/messages")
 async def post_message(sid: str, body: NewMessage, stream: bool = False):
+    _legacy_sessions_allowed()
     s = store.get_session(sid)
     if not s:
         raise HTTPException(404, "session not found")

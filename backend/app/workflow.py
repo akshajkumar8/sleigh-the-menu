@@ -1,7 +1,9 @@
 """Host-message handling that must not depend on the model: guest capture, confirmation, and invitation sending."""
 from __future__ import annotations
 
-from . import dinners, mailbox
+import re
+
+from . import dinners, hostverify, mailbox
 from .guests import (
     emails_in_texts,
     host_confirmed,
@@ -28,10 +30,10 @@ def absorb_host_details(did: str, text: str):
         dinners._x("UPDATE dinners SET event_date=? WHERE id=?", (date, did))
     guests = parse_guest_entries(text)
     if guests:
-        if len(dinners.guest_list(did)) + len(guests) > settings.max_guests and len(guests) > settings.max_guests:
-            guests = guests[: settings.max_guests]
+        room = max(0, settings.max_guests - len(dinners.guest_list(did)))
+        guests = guests[:room]
         names = []
-        for guest in guests[: settings.max_guests]:
+        for guest in guests:
             dinners.upsert_guest(did, guest["name"] or guest["email"].split("@")[0].title(), guest["email"])
             names.append(guest["name"] or guest["email"])
         if names:
@@ -60,6 +62,10 @@ async def maybe_confirm_and_send(did: str, text: str) -> str | None:
         return "Live invitations are turned off. You can still run the demonstration."
     if not mailbox.live_email_ready() or not mailbox.inbound_ready():
         return "Live email is not configured. Set AGENTMAIL_API_KEY in backend/.env, then confirm the invitations again. Demonstration mode is still available."
+    if not settings.email_sending_enabled:
+        return "Email sending is turned off. Demonstration mode is still available."
+    if hostverify.required() and not hostverify.is_verified(did):
+        return "Verify your email address before I send invitations. I will not email guests until that check is complete."
     dinners.confirm_invites(did)
     sent, failed = [], []
     for guest in guests:
@@ -83,3 +89,43 @@ async def maybe_confirm_and_send(did: str, text: str) -> str | None:
     if sent and failed:
         return f"Invitations were submitted for {', '.join(sent)}. I could not submit {', '.join(failed)}."
     return "I could not submit the invitations. Nothing was marked as sent."
+
+
+PROCEED_RE = re.compile(
+    r"\b(proceed with (the )?available responses|plan with (the )?replies we have|continue with (the )?replies)\b",
+    re.I,
+)
+
+
+async def maybe_proceed_with_available(did: str, text: str) -> str | None:
+    if dinners.mode(did) == "demo" or not PROCEED_RE.search(text or ""):
+        return None
+    return await proceed_with_available(did)
+
+
+async def proceed_with_available(did: str) -> str:
+    notes = dinners.unresolved_guest_notes(did)
+    replied = [g for g in dinners.guest_list(did) if g["status"] == "replied" or g["attendance"] == "declined"]
+    if not replied:
+        return "I need at least one guest reply before I can plan with the responses we have."
+    dinners.mark_proceed(did)
+    dinners.set_workflow(did, "preparing_menu")
+    dinners.set_status(did, "Preparing the menu from the replies received")
+    detail = " ".join(notes) if notes else "Every invited guest has a recorded response."
+    from . import runner
+
+    snap = dinners.authoritative_state(did)
+    await runner.submit(
+        did,
+        "The host asked to proceed with the available guest responses. Plan only from confirmed replies. "
+        "Do not assume dietary freedom for anyone who has not replied or still needs clarification. "
+        f"Unresolved dietary information: {detail} "
+        f"Diners: {snap.get('diner_count')}. Cuisine: {snap.get('cuisine')}. Budget: {snap.get('budget')}. "
+        f"Confirmed allergies: {snap.get('confirmed_allergies')}. Preferences: {snap.get('guest_preferences')}.",
+        wait=False,
+    )
+    return (
+        "I'll plan with the replies we have. "
+        + (detail + " " if notes else "")
+        + "Please review the menu carefully before cooking, especially for anyone whose restrictions are still unknown."
+    )

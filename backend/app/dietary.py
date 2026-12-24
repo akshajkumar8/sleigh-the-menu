@@ -35,7 +35,7 @@ class Allergy(BaseModel):
 
 class GuestReply(BaseModel):
     attendance: Attendance = "unknown"
-    party_size: int = Field(default=1, ge=1, le=12)
+    party_size: int = Field(default=1, ge=1, le=25)
     diet: Diet = "unknown"
     dietary_restrictions: list[str] = Field(default_factory=list)
     allergies: list[Allergy] = Field(default_factory=list)
@@ -600,7 +600,7 @@ GUEST_REPLY_SCHEMA = {
     ],
     "properties": {
         "attendance": {"type": "string", "enum": ["attending", "declined", "unknown", "maybe"]},
-        "party_size": {"type": "integer", "minimum": 1, "maximum": 12},
+        "party_size": {"type": "integer", "minimum": 1, "maximum": 25},
         "diet": {
             "type": "string",
             "enum": [

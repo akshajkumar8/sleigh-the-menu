@@ -16,13 +16,18 @@ import logging
 from dataclasses import dataclass, field
 
 from bots import BOTS
-from . import complete, dinners, mock, workflow
+from . import complete, dinners, limits, mock, workflow
 from .guests import parse_guest_entries
 from .agent import client, run_events
 from .retry import call_with_retry, classify_model_error
 from .settings import settings
 
 log = logging.getLogger("sleigh.runner")
+_EMAIL_RE = __import__("re").compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", __import__("re").I)
+
+
+def _safe_log(text: str) -> str:
+    return _EMAIL_RE.sub("[redacted-email]", str(text or ""))[:240]
 
 MID_RUN_PREFIX = "[The host wrote this while you were working]"
 FALLBACK_REPLY = "Got it. I've passed that to the team and they'll work it in as soon as the current step finishes."
@@ -148,6 +153,10 @@ async def _turn(did: str, st: DinnerRun, batch: list[Pending]):
         return
     text = batch[0].text
     workflow.absorb_host_details(did, text)
+    proceed_note = await workflow.maybe_proceed_with_available(did, text)
+    if proceed_note:
+        dinners.add_chat(did, "assistant", "Chef Santa", proceed_note)
+        return
     note = await workflow.maybe_confirm_and_send(did, text)
     if note:
         dinners.add_chat(did, "assistant", "Chef Santa", note)
@@ -168,6 +177,9 @@ async def _turn(did: str, st: DinnerRun, batch: list[Pending]):
 
     if dinners.model_calls(did) >= settings.max_model_calls_per_dinner:
         dinners.add_chat(did, "assistant", "Chef Santa", "I've reached the planning limit for this dinner. Your saved menu and replies are still here.")
+        return
+    if not limits.consume("global", "all", "model", settings.max_global_model_calls_per_day):
+        dinners.add_chat(did, "assistant", "Chef Santa", "Live planning has reached today's model-use limit. Your saved dinner is still here, and demonstration mode still works.")
         return
     dinners.bump_model_calls(did)
     ctx = {"dinner_id": did, "depth": 0, "drain": drain, "revision": dinners.revision(did)}
@@ -208,7 +220,7 @@ async def _after_turn(did: str) -> None:
 
 async def _handle_run_error(did: str, exc: BaseException, detail: str | None = None) -> None:
     text = detail or f"{type(exc).__name__}: {exc}"
-    log.warning("dinner %s run error: %s", did, text)
+    log.warning("dinner %s run error: %s", did, _safe_log(text))
     dinners.emit(did, "error", {"error": text})
     kind = classify_model_error(exc if isinstance(exc, Exception) else RuntimeError(text))
     menu_ready = not dinners.menu(did)["is_empty"]

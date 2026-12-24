@@ -10,7 +10,7 @@ import secrets
 import time
 from email.utils import parseaddr
 
-from . import agentmail, dinners
+from . import agentmail, dinners, hostverify, limits
 from .dietary import extract_guest_reply, merge_reply
 from .settings import settings
 from .tools import ToolNotConfigured
@@ -21,6 +21,17 @@ AUTO_RE = re.compile(r"out of (the )?office|automatic reply|auto[- ]reply|mail d
 
 _poll_task: asyncio.Task | None = None
 _poll_lock = asyncio.Lock()
+_reply_locks: dict[str, asyncio.Lock] = {}
+
+
+def sanitize_guest_text(text: str) -> str:
+    cleaned = re.sub(r"<[^>]+>", " ", text or "")
+    cleaned = cleaned.replace("\x00", " ")
+    return cleaned[:4000]
+
+
+def _reply_lock(did: str) -> asyncio.Lock:
+    return _reply_locks.setdefault(did, asyncio.Lock())
 
 
 def using_agentmail() -> bool:
@@ -120,8 +131,10 @@ def strip_reply(text: str) -> str:
     return "\n".join(lines).strip()
 
 
-def _sender_email(value: str | None) -> str:
-    return parseaddr(value or "")[1].lower()
+def _sender_email(value) -> str:
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else ""
+    return parseaddr(str(value or ""))[1].lower()
 
 
 async def send_invitation(did: str, guest: dict, host_name: str) -> dict:
@@ -131,6 +144,15 @@ async def send_invitation(did: str, guest: dict, host_name: str) -> dict:
         return {"error": "Email sending is turned off.", "status": "blocked"}
     if not dinners.invites_confirmed(did):
         return {"error": "The host has not confirmed these invitations.", "status": "blocked"}
+    if not hostverify.is_verified(did):
+        return {"error": "Verify the host email before sending invitations.", "status": "blocked"}
+    existing = [inv for inv in dinners.invitations(did) if inv["guest_id"] == guest["id"] and inv["status"] in {"submitted", "replied"}]
+    if existing:
+        return {"invitation_id": existing[0]["id"], "status": "submitted", "provider_id": existing[0].get("provider_id")}
+    if not limits.consume("recipient", guest["email"].lower(), "invite", settings.max_recipient_invites_per_day):
+        return {"error": "That guest address has already received the daily invitation limit.", "status": "blocked"}
+    if not limits.consume_email():
+        return {"error": "The daily email allowance has been reached. Invitations are paused.", "status": "blocked"}
     token = "stm-" + secrets.token_hex(5)
     iid = dinners.add_invitation(did, guest["id"], guest["email"], token)
     menu = dinners.menu(did)
@@ -215,6 +237,10 @@ async def send_clarification(did: str, guest: dict, question: str) -> dict:
     normalized = re.sub(r"\s+", " ", (question or "").strip().lower())
     if normalized and normalized in {re.sub(r"\s+", " ", str(item).strip().lower()) for item in asked}:
         return {"status": "skipped", "reason": "question already asked"}
+    if not settings.email_sending_enabled or settings.demo_only:
+        return {"status": "skipped", "reason": "email sending is turned off"}
+    if not limits.consume_email():
+        return {"status": "skipped", "reason": "daily email allowance reached"}
     text, html_body = clarification_bodies(guest["name"], question)
     reply_to_id = token_row.get("last_inbound_id") or token_row.get("message_id")
     if using_agentmail() and reply_to_id:
@@ -285,20 +311,22 @@ async def poll_once() -> int:
 
 
 async def apply_reply(did: str, guest_id: str, body: str, message_id: str | None = None, received_at: float | None = None):
-    guest = next(g for g in dinners.guest_list(did) if g["id"] == guest_id)
-    if message_id and any(item["message_id"] == message_id for item in dinners.inbound_replies(did, guest_id)):
-        return False
-    if message_id:
-        dinners.store_inbound(message_id, did, guest_id, body)
-        token_row = next((inv for inv in dinners.invitations(did) if inv["guest_id"] == guest_id), None)
-        if token_row:
-            dinners.update_invitation(token_row["id"], last_inbound_id=message_id)
-    previous = guest.get("reply")
-    incoming = await extract_guest_reply(body, previous)
-    incoming.message_id = message_id
-    incoming.received_at = received_at or time.time()
-    merged = merge_reply(previous, incoming)
-    return await _commit_reply(did, guest, merged, previous, body, send_email=True)
+    async with _reply_lock(did):
+        guest = next(g for g in dinners.guest_list(did) if g["id"] == guest_id)
+        body = sanitize_guest_text(body)
+        if message_id and any(item["message_id"] == message_id for item in dinners.inbound_replies(did, guest_id)):
+            return False
+        if message_id:
+            dinners.store_inbound(message_id, did, guest_id, body)
+            token_row = next((inv for inv in dinners.invitations(did) if inv["guest_id"] == guest_id), None)
+            if token_row:
+                dinners.update_invitation(token_row["id"], last_inbound_id=message_id)
+        previous = guest.get("reply")
+        incoming = await extract_guest_reply(body, previous)
+        incoming.message_id = message_id
+        incoming.received_at = received_at or time.time()
+        merged = merge_reply(previous, incoming)
+        return await _commit_reply(did, guest, merged, previous, body, send_email=True)
 
 
 def _guest_clarification_needed(reply, text: str) -> bool:
@@ -360,6 +388,9 @@ async def _commit_reply(did: str, guest: dict, merged, previous, body: str, send
     replied = sum(1 for g in guests if g["status"] == "replied" or g["attendance"] == "declined")
     pending = [g for g in guests if g["status"] not in {"replied"} and g["attendance"] != "declined"]
     unresolved = [g for g in guests if (g.get("reply") or {}).get("requires_clarification")]
+    if guests and dinners.proceeded(did) and replied:
+        pending = []
+        unresolved = []
     if guests and not pending and not unresolved:
         from .dietary import menu_conflicts
         from . import runner
@@ -494,9 +525,12 @@ async def ingest_agentmail(message: dict) -> bool:
         except Exception:  # noqa: BLE001
             message = message
     body = (message.get("extracted_text") or "").strip() or strip_reply(message.get("text") or "")
+    if not body and message.get("body_url"):
+        body = await _fetch_body_url(str(message.get("body_url")))
     if not body:
         # A list preview is truncated. Do not treat it as the guest's full reply.
         return False
+    body = sanitize_guest_text(body)
     sender = _sender_email(message.get("from") or message.get("from_"))
     matched = correlate_agentmail(message)
     if not matched:
@@ -520,20 +554,44 @@ async def ingest_agentmail(message: dict) -> bool:
     return True
 
 
+def _safe_body_url(url: str) -> bool:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url or "")
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not host:
+        return False
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+        return False
+    if host.startswith("10.") or host.startswith("192.168.") or host.startswith("169.254."):
+        return False
+    return True
+
+
+async def _fetch_body_url(url: str) -> str:
+    if not _safe_body_url(url):
+        return ""
+    try:
+        import httpx
+
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            response = await client.get(url)
+        if response.status_code >= 300:
+            return ""
+        data = response.json()
+        return (data.get("extracted_text") or "").strip() or strip_reply(data.get("text") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 async def ingest_webhook(event: dict) -> bool:
     event_id = event.get("event_id") or ""
-    if event_id and dinners.mail_seen(f"event:{event_id}"):
+    if event_id and not dinners.claim_mail(f"event:{event_id}"):
         return False
     if event.get("event_type") != "message.received":
-        if event_id:
-            dinners.mark_mail(f"event:{event_id}", None)
         return False
     message = event.get("message") or {}
-    stored = await ingest_agentmail(message)
-    if event_id:
-        matched = correlate_agentmail(message)
-        dinners.mark_mail(f"event:{event_id}", matched["dinner_id"] if matched else None)
-    return stored
+    return await ingest_agentmail(message)
 
 
 def start_poller():

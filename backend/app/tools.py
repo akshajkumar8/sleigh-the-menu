@@ -10,6 +10,7 @@ import httpx
 
 from bots import resolve
 from . import dinners
+from .settings import settings
 
 
 class ToolNotConfigured(Exception):
@@ -253,9 +254,23 @@ async def send_email(ctx: dict, to: str, subject: str, body: str):
             return {"error": "demo mode does not send email"}
         if not dinners.invites_confirmed(did):
             return {"error": "invitations need the host's confirmation before sending"}
-        allowed = {g["email"] for g in dinners.guest_list(did)}
-        if to.strip().lower() not in allowed:
+        from . import hostverify, limits
+        if not hostverify.is_verified(did):
+            return {"error": "the host email must be verified before sending"}
+        if not settings.email_sending_enabled or settings.demo_only:
+            return {"error": "email sending is turned off"}
+        allowed = {g["email"].lower() for g in dinners.guest_list(did)}
+        recipient = to.strip().lower()
+        if recipient not in allowed:
             return {"error": "that address was not confirmed by the host"}
+        existing = [
+            inv for inv in dinners.invitations(did)
+            if inv["recipient"].lower() == recipient and inv["status"] in {"submitted", "replied"}
+        ]
+        if existing:
+            return {"status": "submitted", "message_id": existing[0].get("message_id"), "thread_id": existing[0].get("thread_id")}
+        if not limits.consume_email():
+            return {"error": "the daily email allowance has been reached"}
     from . import agentmail, mailbox
     if not mailbox.using_agentmail():
         message = "not configured: set AGENTMAIL_API_KEY in backend/.env or the process environment"

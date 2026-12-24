@@ -32,7 +32,16 @@ def read_token(request: Request) -> str | None:
     return request.cookies.get(COOKIE)
 
 
-def set_cookie(response: Response, token: str):
+def cookie_secure(request: Request | None = None) -> bool:
+    if settings.cookie_secure or settings.public_deployment:
+        return True
+    if request is None:
+        return False
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").split(",")[0].strip().lower()
+    return proto == "https"
+
+
+def set_cookie(response: Response, token: str, request: Request | None = None):
     response.set_cookie(
         COOKIE,
         token,
@@ -40,7 +49,7 @@ def set_cookie(response: Response, token: str):
         samesite="lax",
         path="/",
         max_age=60 * 60 * 24 * 30,
-        secure=False,
+        secure=cookie_secure(request),
     )
 
 
@@ -58,11 +67,33 @@ def require_owner(request: Request, dinner_id: str) -> str:
     return digest
 
 
+def trust_proxy() -> bool:
+    return bool(settings.trust_proxy or settings.public_deployment)
+
+
 def client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:64]
+    if trust_proxy():
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()[:64]
     return (request.client.host if request.client else "unknown")[:64]
+
+
+def allowed_origins() -> set[str]:
+    origins = {o.strip().rstrip("/") for o in settings.cors_origins.split(",") if o.strip()}
+    if settings.public_base_url:
+        origins.add(settings.public_base_url.strip().rstrip("/"))
+    return origins
+
+
+def origin_allowed(request: Request) -> bool:
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        return True
+    host = request.headers.get("host") or request.url.netloc
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip()
+    same = {f"{proto}://{host}", f"https://{host}", f"http://{host}"}
+    return origin in allowed_origins() or origin in same
 
 
 def now() -> float:

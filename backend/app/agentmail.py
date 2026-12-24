@@ -210,9 +210,9 @@ def verify_webhook(payload: bytes, headers: dict[str, str], secret: str | None =
     if not secret:
         raise AgentMailError("AGENTMAIL_WEBHOOK_SECRET is not set")
     lowered = {str(k).lower(): str(v) for k, v in headers.items()}
-    msg_id = lowered.get("svix-id") or ""
-    timestamp = lowered.get("svix-timestamp") or ""
-    signature = lowered.get("svix-signature") or ""
+    msg_id = lowered.get("svix-id") or lowered.get("webhook-id") or ""
+    timestamp = lowered.get("svix-timestamp") or lowered.get("webhook-timestamp") or ""
+    signature = lowered.get("svix-signature") or lowered.get("webhook-signature") or ""
     if not (msg_id and timestamp and signature):
         raise AgentMailError("missing webhook signature headers")
     try:

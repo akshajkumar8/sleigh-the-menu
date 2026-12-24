@@ -1,60 +1,168 @@
 // Sleigh the Menu: talks to the Dinner Elf backend (see backend/README.md).
-// Chat, HQ feed, menu card and status pill are all driven by GET /dinners/{id} plus the SSE stream /dinners/{id}/events.
+// Chat, HQ feed, menu card and status pill are driven by GET /dinners/{id} plus SSE /dinners/{id}/events.
 (function () {
-  var API = String(window.SLEIGH_API_BASE || "http://localhost:8000").replace(/\/+$/, "");
-  var STORE_KEY = "sleigh.dinnerId";
+  var API = String(window.SLEIGH_API_BASE != null ? window.SLEIGH_API_BASE : "http://localhost:8000").replace(/\/+$/, "");
+  var LIVE_KEY = "sleigh.liveDinnerId";
+  var DEMO_KEY = "sleigh.demoDinnerId";
+  var MODE_KEY = "sleigh.mode";
+  var LEGACY_KEY = "sleigh.dinnerId";
+  var PLACEHOLDER = "Guest emails, dinner time, budget...";
+  var CATEGORIES = ["Produce", "Meat and seafood", "Dairy", "Pantry", "Herbs and seasonings", "Other"];
 
   var managerThread = document.getElementById("manager-thread");
   var crewThread = document.getElementById("crew-thread");
   var managerForm = document.getElementById("manager-form");
   var managerInput = document.getElementById("manager-input");
+  var sendButton = document.getElementById("send-button");
   var statusLine = document.getElementById("status-line");
   var cartItems = document.getElementById("cart-items");
   var cartEmpty = document.getElementById("cart-empty");
   var cartNote = document.getElementById("cart-note");
   var cartTotal = document.getElementById("cart-total");
+  var sessionBanner = document.getElementById("session-banner");
+  var sessionBannerText = document.getElementById("session-banner-text");
+  var recoverButton = document.getElementById("recover-button");
+  var retryShoppingButton = document.getElementById("retry-shopping-button");
+  var composerError = document.getElementById("composer-error");
+  var composerErrorText = document.getElementById("composer-error-text");
+  var modeBanner = document.getElementById("mode-banner");
+  var overflowMenu = document.getElementById("overflow-menu");
+  var menuButton = document.getElementById("menu-button");
+  var confirmDialog = document.getElementById("confirm-dialog");
+  var recipeDialog = document.getElementById("recipe-dialog");
+  var cartDialog = document.getElementById("cart-dialog");
+  var cartExpand = document.getElementById("cart-expand");
 
   var dinnerId = null;
+  var dinnerMode = "live";
+  var dinnerState = null;
   var source = null;
-  var liveBubble = null; // Chef Santa bubble that is filling in from chat.token events
-  var seen = {}; // message ids already on screen (SSE can replay after a reconnect)
-  var locked = true; // only while the dinner loads (or the backend is unreachable); never during a run
+  var liveBubble = null;
+  var seen = {};
+  var ready = false;
+  var sending = false;
+  var bootSeq = 0;
+  var pendingNew = new URLSearchParams(window.location.search).has("new");
+  var savedDraft = "";
+  var crewPinned = true;
+  var lastFocus = null;
+  var bannerMode = "session";
 
   function money(value) {
+    if (value == null || value === "") return "Price unavailable";
     return "$" + Number(value).toFixed(2);
   }
 
   function setStatus(text) {
-    statusLine.textContent = text;
+    statusLine.textContent = text || "Waiting on the wish list";
+  }
+
+  function storeKey(mode) {
+    return mode === "demo" ? DEMO_KEY : LIVE_KEY;
+  }
+
+  function readStored(mode) {
+    var value = window.localStorage.getItem(storeKey(mode));
+    if (!value && mode === "live") value = window.localStorage.getItem(LEGACY_KEY);
+    return value;
+  }
+
+  function writeStored(mode, id) {
+    window.localStorage.setItem(storeKey(mode), id);
+    window.localStorage.setItem(MODE_KEY, mode);
+    window.localStorage.setItem(LEGACY_KEY, id);
+  }
+
+  function clearStored(mode) {
+    window.localStorage.removeItem(storeKey(mode));
+    if (window.localStorage.getItem(LEGACY_KEY) === dinnerId) window.localStorage.removeItem(LEGACY_KEY);
+  }
+
+  function nearBottom(thread) {
+    return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 48;
+  }
+
+  function plainText(text) {
+    return String(text || "")
+      .replace(/\*\*(.*?)\*\*/g, "$1")
+      .replace(/__(.*?)__/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/^\s*[-*]\s+/gm, "• ");
   }
 
   function bubble(thread, who, text) {
+    var stick = thread === crewThread ? crewPinned || nearBottom(thread) : nearBottom(thread) || thread.childElementCount < 2;
     var item = document.createElement("li");
     item.className = "bubble " + who.toLowerCase().replace(/\s+/g, "-");
     var title = document.createElement("strong");
     title.textContent = who;
     var body = document.createElement("span");
-    body.textContent = text;
+    body.textContent = plainText(text);
     item.append(title, body);
     thread.appendChild(item);
-    thread.scrollTop = thread.scrollHeight;
+    if (stick) thread.scrollTop = thread.scrollHeight;
     return item;
   }
 
-  function setLocked(active) {
-    locked = active;
-    managerInput.disabled = active;
-    managerForm.querySelector("button").disabled = active;
-    if (!active) managerInput.focus();
+  function setReady(active) {
+    ready = active;
+    managerInput.disabled = !active || sending;
+    sendButton.disabled = !active || sending;
   }
 
-  // The team works in the background; the input stays open so the host can keep talking to Chef Santa.
   function setWorking(active) {
     document.body.classList.toggle("working", active);
-    managerInput.placeholder = active ? "Chef Santa is working. Keep chatting…" : "Emails, a time…";
+    managerInput.placeholder = active ? "Chef Santa is working. Keep chatting…" : PLACEHOLDER;
+  }
+
+  function showSessionProblem(message, saved, mode) {
+    bannerMode = mode || "session";
+    sessionBanner.hidden = false;
+    sessionBannerText.textContent = message;
+    recoverButton.hidden = bannerMode !== "session";
+    retryShoppingButton.hidden = bannerMode !== "shopping";
+    if (saved) {
+      composerError.hidden = false;
+      composerErrorText.textContent = message;
+    }
+  }
+
+  function clearSessionProblem() {
+    sessionBanner.hidden = true;
+    composerError.hidden = true;
+    composerErrorText.textContent = "";
+    retryShoppingButton.hidden = true;
+    recoverButton.hidden = false;
+    recoverButton.textContent = "Start a new dinner";
+    bannerMode = "session";
+  }
+
+  function applyCurrentError(state) {
+    var err = state && state.current_error;
+    if (!err) {
+      clearSessionProblem();
+      return;
+    }
+    if (err.scope === "shopping") {
+      showSessionProblem(err.message || "Grocery pricing needs another try. Your menu is still here.", false, "shopping");
+      return;
+    }
+    showSessionProblem(err.message || "The kitchen hit a problem. Your dinner is still here.", false, "reload");
+    recoverButton.hidden = false;
+    recoverButton.textContent = "Reload dinner";
+  }
+
+  function resizeComposer() {
+    managerInput.style.height = "auto";
+    var next = Math.min(managerInput.scrollHeight, 132);
+    managerInput.style.height = next + "px";
+    managerInput.style.overflowY = managerInput.scrollHeight > 132 ? "auto" : "hidden";
   }
 
   function request(path, options) {
+    options = options || {};
+    options.credentials = "include";
     return fetch(API + path, options).then(function (response) {
       if (response.ok) return response.json();
       return response
@@ -70,11 +178,10 @@
     });
   }
 
-  // ---- rendering ----------------------------------------------------------------
   function addChat(message) {
     if (seen[message.id]) return;
     seen[message.id] = true;
-    if (liveBubble && message.role === "assistant" && !message.quick) {  // quick = mid-run reply, the streaming bubble keeps going
+    if (liveBubble && message.role === "assistant" && !message.quick) {
       liveBubble.remove();
       liveBubble = null;
     }
@@ -87,62 +194,238 @@
     bubble(crewThread, message.bot_display, message.text);
   }
 
+  function emptyMenuCopy(state) {
+    var workflow = (state && state.workflow) || "collecting";
+    var guests = (state && state.guests) || [];
+    if (workflow === "awaiting_clarification") return "Waiting for a clearer guest reply before the menu can be planned.";
+    if (workflow === "preparing_menu" || workflow === "finding_groceries") return "The menu is being prepared from the guest replies.";
+    if (workflow === "awaiting_replies" || workflow === "partially_responded" || workflow === "reviewing_preferences" || workflow === "ready_to_plan") {
+      return "Courses will appear as guest replies arrive.";
+    }
+    if (guests.length || workflow === "awaiting_confirmation") return "Confirm the invitations, and the menu will take shape after the replies arrive.";
+    return "Tell Chef Santa who's coming, and your menu will take shape.";
+  }
+
+  function guestStatusLabel(guest) {
+    if (guest.status === "needs_clarification") return "Clarification requested";
+    if (guest.attendance === "declined" || guest.status === "declined") return "Unable to attend";
+    if (guest.status === "replied" || guest.attendance === "attending") return "Attending";
+    if (guest.status === "invited" || guest.status === "awaiting_reply" || guest.status === "pending") return "Awaiting reply";
+    if (guest.attendance === "maybe") return "Awaiting reply";
+    return "Awaiting reply";
+  }
+
+  function coursePlaceholder(state) {
+    var workflow = (state && state.workflow) || "collecting";
+    var guests = (state && state.guests) || [];
+    if (workflow === "awaiting_clarification") return "Waiting for a clearer reply";
+    if (workflow === "preparing_menu" || workflow === "finding_groceries" || workflow === "reviewing_preferences") {
+      return "Preparing this course";
+    }
+    if (workflow === "awaiting_replies" || workflow === "partially_responded" || workflow === "ready_to_plan") {
+      return "Awaiting guest replies";
+    }
+    if (guests.length || workflow === "awaiting_confirmation") return "Waiting for invitation confirmation";
+    return "Waiting for your guest list";
+  }
+
+  function titleCaseDinner(title) {
+    if (!title) return "Christmas Dinner";
+    return title.replace(/\bchristmas dinner\b/i, "Christmas Dinner");
+  }
+
+  function formatMinutes(value) {
+    var minutes = Number(value) || 0;
+    if (minutes >= 60) {
+      var hours = Math.floor(minutes / 60);
+      var mins = minutes % 60;
+      return hours + " hr" + (mins ? " " + mins + " min" : "");
+    }
+    return minutes + " min";
+  }
+
+  function courseTime(course) {
+    if (course.time_label) return course.time_label;
+    if (course.minutes == null) return "";
+    return formatMinutes(course.minutes);
+  }
+
   function renderMenu(menu) {
     var title = document.getElementById("menu-title");
     var when = document.getElementById("menu-when");
     var guests = document.getElementById("menu-guests");
     var foot = document.getElementById("menu-foot");
-    var complete = menu.courses.every(function (course) {
-      return course.dish && course.cost != null;
-    });
+    var hint = document.getElementById("menu-hint");
+    var placeholder = coursePlaceholder(dinnerState || { workflow: "collecting", guests: [] });
+
+    var state = dinnerState || {};
+    var date = state.event_date || "";
+    var diners = state.diner_count || menu.guest_count;
+    var cuisine = state.cuisine || "";
+    var budget = menu.budget;
+    var summary = [date, menu.serve_time].filter(Boolean).join(" · ");
+    var meta = [];
+    if (diners) meta.push(diners + (diners === 1 ? " diner" : " diners"));
+    if (cuisine) meta.push(cuisine);
+    if (budget != null) meta.push("$" + Number(budget).toFixed(0) + " budget");
 
     if (menu.is_empty) {
       title.textContent = "The menu is blank";
-      when.textContent = "Tell Chef Santa the emails and each course will appear.";
-      guests.textContent = menu.title + " · " + menu.serve_time;
+      when.textContent = emptyMenuCopy(dinnerState || { workflow: "collecting", guests: [] });
+      guests.textContent = summary || (titleCaseDinner(menu.title) + " · " + menu.serve_time);
       foot.textContent = "The Chef has not plated anything yet.";
       foot.hidden = false;
+      if (hint) hint.hidden = true;
     } else {
-      title.textContent = menu.title;
-      when.textContent = complete ? "Served at " + menu.serve_time : "Courses appear as the replies come in.";
-      guests.textContent = menu.guests.length
-        ? menu.guests.join(" · ")
-        : menu.title + " · " + menu.serve_time;
+      title.textContent = titleCaseDinner(menu.title);
+      when.textContent = summary || ("Served at " + menu.serve_time);
+      guests.textContent = meta.join(" · ") || menu.serve_time;
       foot.textContent = "";
       foot.hidden = true;
+      if (hint) hint.hidden = false;
     }
+    var budgetLine = document.getElementById("menu-budget");
+    var review = document.getElementById("menu-review");
+    if (budgetLine) {
+      if (budget != null) {
+        var cart = state.cart || {};
+        var total = cart.purchase_total != null ? cart.purchase_total : (cart.total || menu.total || 0);
+        budgetLine.hidden = false;
+        if (cart.unpriced_count) {
+          budgetLine.textContent = "Estimated grocery total $" + Number(total).toFixed(2) + " of $" + Number(budget).toFixed(0) +
+            " · " + cart.unpriced_count + " price" + (cart.unpriced_count === 1 ? "" : "s") + " unavailable";
+        } else {
+          budgetLine.textContent = total
+            ? "Estimated grocery total $" + Number(total).toFixed(2) + " of $" + Number(budget).toFixed(0)
+            : "Budget $" + Number(budget).toFixed(0);
+        }
+      } else {
+        budgetLine.hidden = true;
+      }
+    }
+    if (review) review.hidden = menu.is_empty;
 
     menu.courses.forEach(function (course) {
       var slot = document.querySelector('.course-slot[data-course="' + course.course + '"]');
       if (!slot) return;
       var note = slot.querySelector("em");
+      var cue = slot.querySelector(".recipe-cue");
       if (!course.dish) {
         slot.className = "course-slot waiting";
-        slot.querySelector("strong").textContent = "Waiting on the emails";
+        slot.removeAttribute("tabindex");
+        slot.removeAttribute("role");
+        slot.querySelector("strong").textContent = placeholder;
         if (note) note.remove();
+        if (cue) cue.remove();
         return;
       }
       slot.className = "course-slot live";
+      slot.tabIndex = 0;
+      slot.setAttribute("role", "button");
+      slot.setAttribute("aria-label", "View recipe for " + course.dish);
       slot.querySelector("strong").textContent = course.dish;
+      if (!cue) {
+        cue = document.createElement("span");
+        cue.className = "recipe-cue";
+        cue.setAttribute("aria-hidden", "true");
+        cue.textContent = "›";
+        slot.querySelector("strong").appendChild(cue);
+      }
       if (!note) {
         note = document.createElement("em");
         slot.appendChild(note);
       }
       var bits = [];
-      if (course.minutes != null) bits.push(course.minutes + " min");
+      var time = courseTime(course);
+      if (time) bits.push(time);
       if (course.cost != null) bits.push(money(course.cost));
       note.textContent = bits.join(" · ");
     });
+    renderGuests((dinnerState && dinnerState.guests) || window.__sleighGuests || []);
+    renderConfirm(dinnerState);
+  }
+
+  function linkLabel(item) {
+    if (item.link_label) return item.link_label;
+    var store = String(item.store || "").toLowerCase();
+    if (item.url) return store.indexOf("target") >= 0 ? "Search Target" : "Search Walmart";
+    return "Link unavailable";
+  }
+
+  function priceLabel(item) {
+    if (item.owned) return "Already have";
+    if (item.price == null || item.price_status === "unavailable") return "Price unavailable";
+    if (item.price_status === "verified") return "Verified price " + money(item.price);
+    return "Estimated price " + money(item.price);
+  }
+
+  function prettyAmount(quantity) {
+    var text = String(quantity || "").trim();
+    var amounts = { "0.125": "⅛", "0.25": "¼", "0.5": "½", "0.75": "¾", "1.5": "1½", "2.5": "2½", "3.5": "3½" };
+    return amounts[text] || text.replace(/\.0+$/, "");
+  }
+
+  function displayUnit(unit, amount) {
+    var canon = String(unit || "").trim().toLowerCase();
+    var plurals = { cup: "cups", clove: "cloves", leaf: "leaves", leaves: "leaves", sprig: "sprigs", loaf: "loaves", bean: "beans", pinch: "pinches", slice: "slices" };
+    var singulars = { teaspoons: "tsp", teaspoon: "tsp", tablespoons: "tbsp", tablespoon: "tbsp", cups: "cup", pounds: "lb", lbs: "lb", pound: "lb", ounces: "oz", ounce: "oz", cloves: "clove", leaves: "leaf", sprigs: "sprig", loaves: "loaf", beans: "bean", pinches: "pinch" };
+    canon = singulars[canon] || canon;
+    if (canon === "whole") return "";
+    if (canon === "tsp" || canon === "tbsp" || canon === "lb" || canon === "oz" || canon === "fl oz" || canon === "small") return canon;
+    var number = Number(amount);
+    if (!(number > 1) && amount !== "1½" && amount !== "2½" && amount !== "3½") return canon === "leaves" ? "leaf" : canon;
+    return plurals[canon] || canon;
+  }
+
+  function ingredientLine(item) {
+    var qty = String(item.quantity || "").trim();
+    var unit = String(item.unit || "").trim();
+    var name = String(item.name || item.item || "").trim();
+    var line = String(item.line || "").trim();
+    var staleUnitless = Boolean(unit) && /^\d+(\.\d+)?\s+/.test(line) && line.toLowerCase().indexOf(unit.toLowerCase()) < 0 && !/[½¼¾⅓⅔⅛]/.test(line);
+    if (line && !staleUnitless) return line;
+    if (!qty) return name;
+    if (/^to taste$/i.test(qty)) return (name ? name.charAt(0).toUpperCase() + name.slice(1) : "Seasoning") + ", to taste";
+    if (/^pinch$/i.test(qty) && !unit) return "Pinch of " + name.toLowerCase();
+    var amount = prettyAmount(qty);
+    if (!unit) return (amount + " " + name).trim();
+    var shown = displayUnit(unit, amount);
+    var lowerUnit = unit.toLowerCase();
+    if (lowerUnit === "small") return (amount + " small " + name).trim();
+    if (lowerUnit === "whole") return (amount + " " + name).trim();
+    if ((lowerUnit === "leaf" || lowerUnit === "leaves") && /\bleaves?\b/i.test(name)) return (amount + " " + name).trim();
+    if (lowerUnit === "loaf") return (amount + " " + name).trim();
+    if ((lowerUnit === "bean" || lowerUnit === "beans") && /\bbeans?\b/i.test(name)) return (amount + " " + name).trim();
+    return (amount + " " + shown + " " + name).trim();
+  }
+
+  function purchaseSummary(cart) {
+    var purchase = cart && (cart.purchase_total != null ? cart.purchase_total : cart.total);
+    if (cart && cart.unpriced_count) {
+      return {
+        label: "Priced subtotal",
+        amount: money(purchase || 0),
+        missing: cart.unpriced_count + (cart.unpriced_count === 1 ? " price unavailable" : " prices unavailable"),
+      };
+    }
+    return { label: "Estimated purchase total", amount: money(purchase || 0), missing: "" };
   }
 
   function renderCart(cart) {
     var items = (cart && cart.items) || [];
     cartItems.innerHTML = "";
+    var workflow = (dinnerState && dinnerState.workflow) || "";
+    var menuReady = dinnerState && dinnerState.menu && !dinnerState.menu.is_empty;
     cartEmpty.hidden = items.length > 0;
+    cartEmpty.textContent = menuReady
+      ? (workflow === "finding_groceries" ? "Shopper is pricing the grocery list." : "The cart is waiting for grocery prices.")
+      : "The cart is waiting for the menu. Shopper will add ingredients here.";
     cartTotal.hidden = items.length === 0;
-    var note = "";
+    if (cartExpand) cartExpand.hidden = items.length === 0;
+    var retry = document.getElementById("cart-retry");
+    var shoppingError = dinnerState && dinnerState.current_error && dinnerState.current_error.scope === "shopping";
+    if (retry) retry.hidden = !(menuReady && (items.length === 0 || shoppingError) && workflow !== "finding_groceries");
     items.forEach(function (item) {
-      if (!note && item.note) note = item.note;
       var row = document.createElement("li");
       row.className = "cart-item";
       var main = document.createElement("div");
@@ -150,14 +433,20 @@
       name.textContent = item.item;
       var meta = document.createElement("span");
       meta.className = "cart-meta";
-      meta.textContent = [item.quantity, item.store].filter(Boolean).join(" · ");
+      meta.textContent = [item.quantity, item.store, item.owned ? "Already have" : ""].filter(Boolean).join(" · ");
       main.append(name, meta);
+      if (item.price == null || item.price_status === "unavailable") {
+        var missing = document.createElement("span");
+        missing.className = "cart-note-line";
+        missing.textContent = "Price unavailable";
+        main.appendChild(missing);
+      }
       var price = document.createElement("span");
       price.className = "cart-price";
-      price.textContent = money(item.price);
+      price.textContent = item.owned ? "Owned" : money(item.price);
       var buy = document.createElement("a");
       buy.className = "button secondary buy";
-      buy.textContent = "Buy";
+      buy.textContent = linkLabel(item);
       if (item.url) {
         buy.href = item.url;
         buy.target = "_blank";
@@ -168,54 +457,361 @@
       row.append(main, price, buy);
       cartItems.appendChild(row);
     });
-    cartNote.textContent = note;
-    cartNote.hidden = !note;
+    cartNote.hidden = true;
+    cartNote.textContent = "";
     cartTotal.innerHTML = "";
+    var summary = purchaseSummary(cart);
     var label = document.createElement("span");
-    label.textContent = "Cart total";
+    label.textContent = summary.missing ? summary.label + " · " + summary.missing : summary.label;
     var amount = document.createElement("span");
-    amount.textContent = money((cart && cart.total) || 0);
+    amount.textContent = summary.amount;
     cartTotal.append(label, amount);
+    if (cartDialog && cartDialog.open) renderExpandedCart(cart);
+  }
+
+  function renderExpandedCart(cart) {
+    var body = document.getElementById("cart-dialog-body");
+    var foot = document.getElementById("cart-dialog-foot");
+    var meta = document.getElementById("cart-dialog-meta");
+    var items = (cart && cart.items) || [];
+    var budget = dinnerState && dinnerState.menu ? dinnerState.menu.budget : null;
+    meta.textContent = items.length + (items.length === 1 ? " item" : " items");
+    body.innerHTML = "";
+    CATEGORIES.forEach(function (category) {
+      var groupItems = items.filter(function (item) { return (item.category || "Other") === category; });
+      if (!groupItems.length) return;
+      var group = document.createElement("section");
+      group.className = "cart-group";
+      var heading = document.createElement("h3");
+      heading.textContent = category;
+      group.appendChild(heading);
+      groupItems.forEach(function (item) {
+        var line = document.createElement("div");
+        line.className = "cart-line";
+        var toggle = document.createElement("label");
+        toggle.className = "owned-toggle";
+        var box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = Boolean(item.owned);
+        box.setAttribute("data-item-id", item.id);
+        box.addEventListener("change", function () {
+          setOwned(item.id, box.checked);
+        });
+        toggle.append(box, document.createTextNode("Already have"));
+        var info = document.createElement("div");
+        var name = document.createElement("strong");
+        name.textContent = item.item;
+        var detail = document.createElement("p");
+        detail.textContent = [item.quantity, item.store, item.course, item.owned ? "Already have" : (item.price == null || item.price_status === "unavailable" ? "Price unavailable" : "Estimated price")].filter(Boolean).join(" · ");
+        info.append(name, detail);
+        if (item.note) {
+          var note = document.createElement("p");
+          note.textContent = item.note;
+          info.appendChild(note);
+        }
+        if (item.url) {
+          var link = document.createElement("a");
+          link.href = item.url;
+          link.target = "_blank";
+          link.rel = "noopener";
+          link.textContent = linkLabel(item);
+          info.appendChild(link);
+        }
+        var price = document.createElement("strong");
+        price.textContent = item.owned ? "Already have" : money(item.price);
+        line.append(toggle, info, price);
+        group.appendChild(line);
+      });
+      body.appendChild(group);
+    });
+    var summary = purchaseSummary(cart);
+    var remaining = budget == null ? null : Number(budget) - Number((cart.purchase_total != null ? cart.purchase_total : cart.total) || 0);
+    var bits = [summary.label + " " + summary.amount];
+    if (summary.missing) {
+      bits.push(summary.missing);
+      bits.push("Remaining budget cannot be confirmed until those prices are filled in");
+    } else if (remaining != null) {
+      bits.push("Remaining budget " + money(remaining));
+    }
+    if (cart.owned_count) bits.push(cart.owned_count + " already have");
+    foot.textContent = bits.join(" · ");
+  }
+
+  function setOwned(itemId, owned) {
+    if (!dinnerId) return;
+    request("/dinners/" + dinnerId + "/pantry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_id: itemId, owned: owned }),
+    }).then(function (payload) {
+      if (dinnerState) {
+        dinnerState.cart = payload.cart;
+        dinnerState.menu = payload.menu;
+      }
+      renderCart(payload.cart);
+      if (dinnerState && dinnerState.menu) renderMenu(dinnerState.menu);
+    }).catch(function (error) {
+      console.warn("pantry update failed", error && error.message);
+    });
+  }
+
+  function openRecipe(course) {
+    if (!dinnerId) return;
+    var local = dinnerState && dinnerState.recipes && dinnerState.recipes[course];
+    var show = function (recipe) {
+      lastFocus = document.activeElement;
+      document.getElementById("recipe-course").textContent = course;
+      document.getElementById("recipe-title").textContent = recipe.dish || "Recipe";
+      document.getElementById("recipe-description").textContent = recipe.description || "";
+      var source = document.getElementById("recipe-source");
+      var sourceUrl = String(recipe.source_url || "");
+      if (source) {
+        source.innerHTML = "";
+        if (/^https?:\/\//i.test(sourceUrl)) {
+          var link = document.createElement("a");
+          link.href = sourceUrl;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = "Recipe adapted from " + (recipe.source_name || "the original recipe") + " ↗";
+          source.appendChild(link);
+          source.hidden = false;
+        } else {
+          source.hidden = true;
+        }
+      }
+      var times = [];
+      if (recipe.servings) times.push(["Servings", String(recipe.servings)]);
+      if (recipe.prep_minutes != null) times.push(["Prep", recipe.prep_minutes + " min"]);
+      if (recipe.cook_minutes != null) times.push(["Cook", recipe.cook_minutes + " min"]);
+      if (recipe.rest_minutes) times.push(["Rest", recipe.rest_minutes + " min"]);
+      if (recipe.chill_minutes) times.push(["Chill", formatMinutes(recipe.chill_minutes)]);
+      if (recipe.total_minutes) times.push(["Total", formatMinutes(recipe.total_minutes)]);
+      var courseState = ((dinnerState && dinnerState.menu && dinnerState.menu.courses) || []).filter(function (item) {
+        return item.course === course;
+      })[0];
+      var recipeCost = recipe.estimated_cost != null ? recipe.estimated_cost : (courseState && courseState.cost);
+      if (recipeCost != null) times.push(["Estimated recipe cost", money(recipeCost)]);
+      var meta = document.getElementById("recipe-meta");
+      meta.innerHTML = "";
+      times.forEach(function (pair) {
+        var item = document.createElement("li");
+        var label = document.createElement("span");
+        label.textContent = pair[0];
+        var value = document.createElement("strong");
+        value.textContent = pair[1];
+        item.append(label, value);
+        meta.appendChild(item);
+      });
+      var ingredients = document.getElementById("recipe-ingredients");
+      ingredients.innerHTML = "";
+      (recipe.ingredients || []).forEach(function (item) {
+        var li = document.createElement("li");
+        li.textContent = ingredientLine(item);
+        ingredients.appendChild(li);
+      });
+      var steps = document.getElementById("recipe-steps");
+      steps.innerHTML = "";
+      (recipe.steps || []).forEach(function (step) {
+        var li = document.createElement("li");
+        li.textContent = step;
+        steps.appendChild(li);
+      });
+      document.getElementById("recipe-diet").textContent = (recipe.dietary_notes || []).join(" ");
+      recipeDialog.showModal();
+      document.getElementById("recipe-close").focus();
+    };
+    if (local) {
+      show(local);
+      return;
+    }
+    request("/dinners/" + dinnerId + "/recipes/" + course).then(show).catch(function (error) {
+      console.warn("recipe unavailable", error && error.message);
+    });
+  }
+
+  function closeRecipe() {
+    if (recipeDialog.open) recipeDialog.close();
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+
+  function openCart() {
+    lastFocus = document.activeElement;
+    renderExpandedCart((dinnerState && dinnerState.cart) || { items: [] });
+    cartDialog.showModal();
+    document.getElementById("cart-close").focus();
+  }
+
+  function closeCart() {
+    if (cartDialog.open) cartDialog.close();
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+
+  function renderGuests(guests) {
+    var list = document.getElementById("guest-progress");
+    if (!list) return;
+    list.innerHTML = "";
+    list.hidden = !guests.length;
+    guests.forEach(function (guest) {
+      var item = document.createElement("li");
+      item.textContent = guest.name + " · " + guestStatusLabel(guest);
+      list.appendChild(item);
+    });
+  }
+
+  function showMode(mode) {
+    dinnerMode = mode === "demo" ? "demo" : "live";
+    document.getElementById("demo-button").classList.toggle("active", dinnerMode === "demo");
+    document.getElementById("live-button").classList.toggle("active", dinnerMode === "live");
+    document.getElementById("demo-button").setAttribute("aria-checked", dinnerMode === "demo" ? "true" : "false");
+    document.getElementById("live-button").setAttribute("aria-checked", dinnerMode === "live" ? "true" : "false");
+    if (!modeBanner) return;
+    var workflow = (dinnerState && dinnerState.workflow) || "collecting";
+    if (dinnerMode === "demo") {
+      modeBanner.hidden = false;
+      modeBanner.textContent = "Demonstration mode. Guests are fictional, and no email is sent.";
+    } else if (workflow === "collecting" || workflow === "awaiting_confirmation") {
+      modeBanner.hidden = false;
+      modeBanner.textContent = "Live dinner. Invitations are sent only after you confirm.";
+    } else {
+      modeBanner.hidden = true;
+    }
+  }
+
+  function renderConfirm(state) {
+    var box = document.getElementById("invite-confirm");
+    if (!box) return;
+    var payload = state && state.confirmation;
+    box.hidden = !payload;
+    if (!payload) return;
+    document.getElementById("invite-title").textContent = titleCaseDinner(payload.title || "Christmas Dinner");
+    document.getElementById("invite-when").textContent = [payload.event_date, payload.serve_time].filter(Boolean).join(" at ");
+    var meta = [];
+    if (payload.host_name) meta.push("Host: " + payload.host_name);
+    if (payload.diner_count) meta.push("Total diners: " + payload.diner_count);
+    if (payload.budget != null) meta.push("Budget: $" + Number(payload.budget).toFixed(0));
+    if (payload.cuisine) meta.push("Cuisine: " + payload.cuisine);
+    document.getElementById("invite-meta").textContent = meta.join(" · ");
+    var list = document.getElementById("invite-guests");
+    list.innerHTML = "";
+    (payload.guests || []).forEach(function (guest) {
+      var item = document.createElement("li");
+      item.textContent = (guest.name || "Guest") + " · " + guest.email;
+      list.appendChild(item);
+    });
+    var hostField = document.getElementById("invite-host-name");
+    if (hostField && payload.host_name && !hostField.value) hostField.value = payload.host_name;
+    document.getElementById("invite-send").disabled = false;
   }
 
   function applyState(state) {
+    dinnerState = state;
     managerThread.innerHTML = "";
     crewThread.innerHTML = "";
     seen = {};
     liveBubble = null;
+    crewPinned = true;
     state.chat.forEach(addChat);
     state.hq.forEach(addHq);
+    window.__sleighGuests = state.guests || [];
     renderMenu(state.menu);
+    renderGuests(state.guests || []);
     renderCart(state.cart);
+    renderConfirm(state);
+    showMode(state.mode);
     setStatus(state.status);
-    setLocked(false);
     setWorking(Boolean(state.running));
+    applyCurrentError(state);
+    settleThread(managerThread);
+    settleThread(crewThread);
+    crewPinned = true;
+    window.requestAnimationFrame(function () {
+      settleThread(managerThread);
+      settleThread(crewThread);
+    });
   }
 
-  // ---- live events ----------------------------------------------------------------
+  function settleThread(thread) {
+    thread.scrollTop = thread.scrollHeight;
+    var box = thread.getBoundingClientRect();
+    var last = thread.lastElementChild;
+    if (!last) return;
+    for (var i = 0; i < thread.children.length; i += 1) {
+      var rect = thread.children[i].getBoundingClientRect();
+      if (rect.bottom <= box.top + 1) continue;
+      var clippedTop = box.top - rect.top;
+      if (clippedTop > 2 && clippedTop < rect.height - 8) {
+        var nextTop = thread.scrollTop + clippedTop;
+        var lastRect = last.getBoundingClientRect();
+        if (lastRect.bottom - clippedTop <= box.bottom + 1) thread.scrollTop = nextTop;
+      }
+      break;
+    }
+  }
+
+  function closeStream() {
+    if (source) {
+      source.close();
+      source = null;
+    }
+  }
+
   function listen(type, handler) {
     source.addEventListener(type, function (event) {
+      if (!event || event.data == null || event.data === "") return;
       handler(JSON.parse(event.data));
     });
   }
 
+  function reloadDinner() {
+    if (!dinnerId) return;
+    loadDinner(dinnerId).then(applyState).catch(function () {});
+  }
+
   function connect(afterId) {
-    if (source) source.close();
-    source = new EventSource(API + "/dinners/" + dinnerId + "/events?after=" + afterId);
+    closeStream();
+    source = new EventSource(API + "/dinners/" + dinnerId + "/events?after=" + afterId, { withCredentials: true });
+    source.onerror = function () {
+      if (ready) setStatus("Reconnecting to the kitchen…");
+    };
     listen("chat.token", function (data) {
       if (!liveBubble) liveBubble = bubble(managerThread, "Chef Santa", "");
       liveBubble.querySelector("span").textContent += data.text;
       managerThread.scrollTop = managerThread.scrollHeight;
     });
     listen("chat.message", addChat);
-    listen("hq.message", addHq);
-    listen("menu.updated", renderMenu);
-    listen("cart.updated", renderCart);
+    listen("hq.message", function (message) {
+      crewPinned = nearBottom(crewThread);
+      addHq(message);
+    });
+    listen("menu.updated", function (menu) {
+      if (dinnerState) dinnerState.menu = menu;
+      renderMenu(menu);
+    });
+    listen("cart.updated", function (cart) {
+      if (dinnerState) dinnerState.cart = cart;
+      renderCart(cart);
+      if (dinnerState && dinnerState.menu) renderMenu(dinnerState.menu);
+    });
+    listen("guests.updated", function (data) {
+      window.__sleighGuests = data.guests || [];
+      if (dinnerState) dinnerState.guests = data.guests || [];
+      renderGuests(data.guests || []);
+      if (dinnerState && dinnerState.menu) renderMenu(dinnerState.menu);
+    });
     listen("status.updated", function (data) {
       setStatus(data.text);
+      reloadDinner();
     });
     listen("error", function (data) {
-      bubble(managerThread, "Chef Santa", "Something went wrong in the kitchen: " + data.error);
+      console.warn("dinner run error", data && data.error);
+      reloadDinner();
+    });
+    listen("error.updated", function () {
+      reloadDinner();
+    });
+    listen("error.cleared", function () {
+      clearSessionProblem();
+      reloadDinner();
     });
     listen("run.state", function (data) {
       setWorking(Boolean(data.running));
@@ -223,51 +819,327 @@
     listen("done", function () {
       liveBubble = null;
       setWorking(false);
+      reloadDinner();
     });
   }
 
-  // ---- startup / sending -----------------------------------------------------------
-  function createDinner() {
-    return request("/dinners", { method: "POST" });
+  function createDinner(mode) {
+    return request("/dinners", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: mode || "live" }),
+    });
   }
 
-  function start() {
-    var fresh = new URLSearchParams(window.location.search).has("new");
-    var saved = fresh ? null : window.localStorage.getItem(STORE_KEY);
+  function openDinner(state) {
+    dinnerId = state.id;
+    writeStored(state.mode === "demo" ? "demo" : "live", dinnerId);
+    applyState(state);
+    connect(state.last_event_id);
+    setReady(true);
+    applyCurrentError(state);
+    stripNewParam();
+  }
+
+  function stripNewParam() {
+    if (!pendingNew) return;
+    pendingNew = false;
+    var url = new URL(window.location.href);
+    url.searchParams.delete("new");
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+  }
+
+  function loadDinner(id) {
+    return request("/dinners/" + id);
+  }
+
+  function start(options) {
+    options = options || {};
+    var seq = ++bootSeq;
+    var mode = options.mode || window.localStorage.getItem(MODE_KEY) || "live";
+    var fresh = Boolean(options.fresh);
+    setReady(false);
+    setStatus(mode === "demo" ? "Opening the demonstration…" : "Setting the table…");
+    closeStream();
+
+    var saved = !fresh ? readStored(mode) : null;
     var load = saved
-      ? request("/dinners/" + saved).catch(function (error) {
-          if (error.status === 404) return createDinner();
+      ? loadDinner(saved).catch(function (error) {
+          if (error.status === 404) {
+            clearStored(mode);
+            return createDinner(mode);
+          }
           throw error;
         })
-      : createDinner();
-    load
+      : createDinner(mode);
+
+    return load
       .then(function (state) {
-        dinnerId = state.id;
-        window.localStorage.setItem(STORE_KEY, dinnerId);
-        applyState(state);
-        connect(state.last_event_id);
+        if (seq !== bootSeq) return null;
+        if (state.mode && state.mode !== mode && !fresh && options.mode) {
+          return createDinner(mode);
+        }
+        return state;
       })
-      .catch(function () {
-        bubble(managerThread, "Chef Santa", "I can't reach the kitchen at " + API + ". Start the backend (see backend/README.md) and reload.");
-        setLocked(true);
+      .then(function (state) {
+        if (!state || seq !== bootSeq) return null;
+        openDinner(state);
+        if (state.mode === "demo" && state.menu.is_empty && options.autostartDemo) {
+          return request("/dinners/" + dinnerId + "/messages", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ content: "Start the demo" }),
+          });
+        }
+        return state;
+      })
+      .catch(function (error) {
+        if (seq !== bootSeq) return;
+        setReady(false);
+        setStatus("Kitchen unavailable");
+        recoverButton.textContent = "Start a new dinner";
+        showSessionProblem("Your dinner session couldn't be loaded. Your message has been saved.", Boolean(managerInput.value.trim() || savedDraft), "session");
+        console.warn("dinner init failed", error && error.message);
       });
   }
 
-  managerForm.addEventListener("submit", function (event) {
-    event.preventDefault();
-    var text = managerInput.value.trim();
-    if (!text || locked || !dinnerId) return;
-    managerInput.value = "";
-    managerInput.focus();
+  function userHasEnteredData() {
+    if (!dinnerState) return false;
+    var typed = (dinnerState.chat || []).some(function (message) {
+      return message.role === "user";
+    });
+    return typed || Boolean(managerInput.value.trim());
+  }
+
+  function askConfirm(title, copy, acceptLabel) {
+    document.getElementById("confirm-title").textContent = title;
+    document.getElementById("confirm-copy").textContent = copy;
+    document.getElementById("confirm-accept").textContent = acceptLabel;
+    confirmDialog.returnValue = "cancel";
+    confirmDialog.showModal();
+    return new Promise(function (resolve) {
+      confirmDialog.addEventListener("close", function onClose() {
+        confirmDialog.removeEventListener("close", onClose);
+        resolve(confirmDialog.returnValue === "confirm");
+      });
+    });
+  }
+
+  function restoreDraft(text) {
+    if (!managerInput.value.trim()) {
+      managerInput.value = text;
+      resizeComposer();
+    }
+    savedDraft = text;
+  }
+
+  function sendMessage(text) {
+    if (!text || sending) return;
+    if (!ready || !dinnerId) {
+      restoreDraft(text);
+      showSessionProblem("Your dinner session couldn't be loaded. Your message has been saved.", true, "session");
+      return;
+    }
+    sending = true;
+    setReady(true);
+    clearSessionProblem();
     request("/dinners/" + dinnerId + "/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: text }),
-    }).catch(function (error) {
-      bubble(managerThread, "Chef Santa", "I could not send that: " + error.message);
+    })
+      .then(function () {
+        if (managerInput.value.trim() === text) managerInput.value = "";
+        savedDraft = "";
+        resizeComposer();
+        sending = false;
+        setReady(true);
+        managerInput.focus();
+      })
+      .catch(function (error) {
+        sending = false;
+        restoreDraft(text);
+        setReady(Boolean(dinnerId) && error.status !== 404);
+        if (error.status === 404) {
+          ready = false;
+          setReady(false);
+          showSessionProblem("Your dinner session couldn't be loaded. Your message has been saved.", true, "session");
+        } else {
+          showSessionProblem("That message didn't go through. Your message has been saved.", true, "session");
+        }
+        console.warn("message send failed", error && error.status, error && error.message);
+        managerInput.focus();
+      });
+  }
+
+  managerInput.addEventListener("input", resizeComposer);
+  managerInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      managerForm.requestSubmit();
+    }
+  });
+
+  managerForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    var text = managerInput.value.trim();
+    if (!text || sending) return;
+    sendMessage(text);
+  });
+
+  document.getElementById("retry-button").addEventListener("click", function () {
+    var text = managerInput.value.trim() || savedDraft;
+    if (!text) return;
+    if (!ready || !dinnerId) {
+      start({ mode: dinnerMode }).then(function () {
+        if (ready) sendMessage(text);
+      });
+      return;
+    }
+    sendMessage(text);
+  });
+
+  recoverButton.addEventListener("click", function () {
+    if (bannerMode === "reload" && dinnerId) {
+      start({ mode: dinnerMode || "live" });
+      return;
+    }
+    var draft = managerInput.value;
+    start({ mode: dinnerMode || "live", fresh: true }).then(function () {
+      if (draft && !managerInput.value) {
+        managerInput.value = draft;
+        resizeComposer();
+      }
     });
   });
 
-  setLocked(true); // locked until the dinner loads
-  start();
+  retryShoppingButton.addEventListener("click", function () {
+    if (!dinnerId) return;
+    request("/dinners/" + dinnerId + "/retry-cart", { method: "POST" }).catch(function () {});
+  });
+
+  document.getElementById("demo-button").addEventListener("click", function () {
+    if (dinnerMode === "demo" && ready) return;
+    start({ mode: "demo", autostartDemo: true });
+  });
+  document.getElementById("live-button").addEventListener("click", function () {
+    if (dinnerMode === "live" && ready) return;
+    start({ mode: "live" });
+  });
+
+  document.getElementById("new-button").addEventListener("click", function () {
+    closeMenu();
+    var proceed = userHasEnteredData()
+      ? askConfirm(
+          "Start a new dinner?",
+          "The current dinner stays saved for this browser, and a fresh dinner will open. Nothing is deleted.",
+          "Start new dinner"
+        )
+      : Promise.resolve(true);
+    proceed.then(function (ok) {
+      if (!ok) return;
+      start({ mode: dinnerMode || "live", fresh: true });
+    });
+  });
+
+  document.getElementById("delete-button").addEventListener("click", function () {
+    closeMenu();
+    if (!dinnerId) return;
+    askConfirm(
+      "Delete this dinner?",
+      "This removes the guest list, chat, menu, and cart for the current dinner. This cannot be undone.",
+      "Delete dinner"
+    ).then(function (ok) {
+      if (!ok || !dinnerId) return;
+      request("/dinners/" + dinnerId, { method: "DELETE" })
+        .then(function () {
+          clearStored(dinnerMode);
+          dinnerId = null;
+          start({ mode: dinnerMode || "live", fresh: true });
+        })
+        .catch(function (error) {
+          showSessionProblem("The dinner couldn't be deleted. Your session is unchanged.", false, "session");
+          console.warn("delete failed", error && error.message);
+        });
+    });
+  });
+
+  function closeMenu() {
+    overflowMenu.hidden = true;
+    menuButton.setAttribute("aria-expanded", "false");
+  }
+
+  menuButton.addEventListener("click", function (event) {
+    event.stopPropagation();
+    var open = overflowMenu.hidden;
+    overflowMenu.hidden = !open;
+    menuButton.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+  document.addEventListener("click", function (event) {
+    if (!overflowMenu.hidden && !event.target.closest(".overflow")) closeMenu();
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      closeMenu();
+      closeRecipe();
+      closeCart();
+    }
+  });
+
+  document.getElementById("courses").addEventListener("click", function (event) {
+    var slot = event.target.closest(".course-slot.live");
+    if (!slot) return;
+    openRecipe(slot.getAttribute("data-course"));
+  });
+  document.getElementById("courses").addEventListener("keydown", function (event) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    var slot = event.target.closest(".course-slot.live");
+    if (!slot) return;
+    event.preventDefault();
+    openRecipe(slot.getAttribute("data-course"));
+  });
+  document.getElementById("recipe-close").addEventListener("click", closeRecipe);
+  document.getElementById("cart-close").addEventListener("click", closeCart);
+  if (cartExpand) cartExpand.addEventListener("click", openCart);
+
+  document.getElementById("invite-send").addEventListener("click", function () {
+    var hostField = document.getElementById("invite-host-name");
+    var hostName = hostField && hostField.value.trim();
+    document.getElementById("invite-send").disabled = true;
+    var readySend = hostName
+      ? request("/dinners/" + dinnerId + "/host", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ host_name: hostName }),
+        })
+      : Promise.resolve();
+    readySend.then(function () { sendMessage("yes"); }).catch(function () {
+      document.getElementById("invite-send").disabled = false;
+    });
+  });
+  document.getElementById("invite-edit").addEventListener("click", function () {
+    managerInput.focus();
+    managerInput.placeholder = "Tell me what to change, then confirm again.";
+  });
+  document.getElementById("cart-retry").addEventListener("click", function () {
+    if (!dinnerId) return;
+    request("/dinners/" + dinnerId + "/retry-cart", { method: "POST" }).catch(function () {});
+  });
+
+  document.getElementById("mobile-tabs").addEventListener("click", function (event) {
+    var button = event.target.closest("button");
+    if (!button) return;
+    document.querySelectorAll("#mobile-tabs button").forEach(function (item) {
+      item.classList.toggle("active", item === button);
+    });
+    document.body.setAttribute("data-pane", button.getAttribute("data-pane"));
+  });
+  crewThread.addEventListener("scroll", function () {
+    crewPinned = nearBottom(crewThread);
+  });
+  document.body.setAttribute("data-pane", "chat");
+
+  setReady(false);
+  resizeComposer();
+  start({ mode: "live", fresh: pendingNew });
 })();

@@ -3,6 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Cache-Control" content="no-store" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='16' fill='%23fff6ee'/><text x='16' y='22' text-anchor='middle' font-size='18' fill='%239d2436'>S</text></svg>" />
     <title>Sleigh the Menu · The Dinner Elf</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -10,7 +12,7 @@
       href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Outfit:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="css/styles.css" />
+    <link rel="stylesheet" href="css/styles.css?v=20261224r" />
   </head>
   <body>
     <div class="page">
@@ -19,11 +21,39 @@
           <span class="mark" aria-hidden="true">S</span>
           <strong>Sleigh the Menu</strong>
         </div>
-        <p class="status" id="status-line">Waiting on the wish list</p>
+        <div class="mast-actions">
+          <p class="status" id="status-line">Waiting on the wish list</p>
+          <div class="mode-switch" id="mode-switch" role="radiogroup" aria-label="Dinner mode">
+            <button type="button" class="mode-option" id="demo-button" role="radio" aria-checked="false">Demo</button>
+            <button type="button" class="mode-option active" id="live-button" role="radio" aria-checked="true">Live</button>
+          </div>
+          <div class="overflow">
+            <button type="button" class="icon-button" id="menu-button" aria-haspopup="menu" aria-expanded="false" aria-controls="overflow-menu" aria-label="Dinner actions">
+              <span aria-hidden="true">•••</span>
+            </button>
+            <div class="overflow-menu" id="overflow-menu" role="menu" hidden>
+              <button type="button" role="menuitem" id="new-button">New dinner</button>
+              <a role="menuitem" href="privacy.html">Privacy</a>
+              <button type="button" role="menuitem" class="danger" id="delete-button">Delete dinner</button>
+            </div>
+          </div>
+        </div>
       </header>
+      <p class="mode-banner" id="mode-banner" hidden></p>
+      <div class="session-banner" id="session-banner" hidden>
+        <p id="session-banner-text">Your dinner session couldn't be loaded. Your message has been saved.</p>
+        <button type="button" class="button secondary" id="recover-button">Start a new dinner</button>
+        <button type="button" class="button secondary" id="retry-shopping-button" hidden>Retry Shopping</button>
+      </div>
+      <nav class="mobile-tabs" id="mobile-tabs" aria-label="Dinner sections">
+        <button type="button" data-pane="chat" class="active">Chat</button>
+        <button type="button" data-pane="menu">Menu</button>
+        <button type="button" data-pane="hq">HQ</button>
+        <button type="button" data-pane="cart">Cart</button>
+      </nav>
 
       <main class="stage">
-        <section class="panel chat-panel" aria-label="Chat with Chef Santa">
+        <section class="panel chat-panel pane" data-pane="chat" aria-label="Chat with Chef Santa">
           <header class="panel-head">
             <span class="avatar santa" aria-hidden="true">🎅</span>
             <div>
@@ -32,72 +62,143 @@
             </div>
           </header>
           <ol class="thread" id="manager-thread" aria-live="polite"></ol>
+          <section class="invite-confirm" id="invite-confirm" hidden>
+            <p class="invite-kicker">Invitation confirmation</p>
+            <h3 id="invite-title">Christmas Dinner</h3>
+            <p id="invite-when"></p>
+            <p id="invite-meta"></p>
+            <ul id="invite-guests"></ul>
+            <label class="invite-host" for="invite-host-name">Host name <input id="invite-host-name" type="text" maxlength="80" placeholder="Optional" /></label>
+            <div class="invite-actions">
+              <button type="button" class="button secondary" id="invite-send">Confirm &amp; Send</button>
+              <button type="button" class="button ghost" id="invite-edit">Edit Details</button>
+            </div>
+          </section>
           <form class="composer" id="manager-form">
-            <input id="manager-input" placeholder="Emails, a time…" autocomplete="off" />
-            <button type="submit" class="button secondary">Send</button>
+            <label class="sr-only" for="manager-input">Message Chef Santa</label>
+            <textarea id="manager-input" rows="1" placeholder="Guest emails, dinner time, budget..." autocomplete="off"></textarea>
+            <button type="submit" class="button secondary" id="send-button">Send</button>
           </form>
+          <p class="composer-error" id="composer-error" hidden>
+            <span id="composer-error-text"></span>
+            <button type="button" class="text-button" id="retry-button">Retry</button>
+          </p>
         </section>
 
-        <section class="menu-stage" aria-label="Tonight's menu">
+        <section class="menu-stage pane" data-pane="menu" aria-label="Tonight's menu">
           <article class="menu-card" id="menu-card">
             <p class="menu-kicker">Sleigh the Menu</p>
             <h2 id="menu-title">The menu is blank</h2>
-            <p class="menu-when" id="menu-when">Courses appear as the replies come in.</p>
-            <p class="menu-guests" id="menu-guests">Holiday dinner · 6:30 PM</p>
+            <p class="menu-when" id="menu-when">Tell Chef Santa who's coming, and your menu will take shape.</p>
+            <p class="menu-guests" id="menu-guests">Christmas Dinner · 6:30 PM</p>
+            <p class="menu-hint" id="menu-hint" hidden>Select a dish to view its recipe</p>
+            <ul class="guest-progress" id="guest-progress" hidden></ul>
             <div class="menu-rule" aria-hidden="true"><span></span></div>
             <ol class="courses" id="courses">
               <li class="course-slot waiting" data-course="starter">
                 <span>Starter</span>
-                <strong>Waiting on the emails</strong>
+                <strong>Waiting for your guest list</strong>
               </li>
               <li class="course-slot waiting" data-course="main">
                 <span>Main</span>
-                <strong>Waiting on the emails</strong>
+                <strong>Waiting for your guest list</strong>
               </li>
               <li class="course-slot waiting" data-course="side">
                 <span>Side</span>
-                <strong>Waiting on the emails</strong>
+                <strong>Waiting for your guest list</strong>
               </li>
               <li class="course-slot waiting" data-course="dessert">
                 <span>Dessert</span>
-                <strong>Waiting on the emails</strong>
+                <strong>Waiting for your guest list</strong>
               </li>
             </ol>
             <div class="menu-rule" aria-hidden="true"><span></span></div>
-            <p class="menu-foot" id="menu-foot">No dishes yet.</p>
+            <p class="menu-foot" id="menu-foot">The Chef has not plated anything yet.</p>
+            <p class="menu-budget" id="menu-budget" hidden></p>
+            <p class="menu-review" id="menu-review" hidden>Please verify ingredients, packaging, and preparation with your guests.</p>
           </article>
         </section>
 
         <div class="side-stack">
-        <section class="panel chat-panel crew-panel" aria-label="Crew conversation">
-          <header class="panel-head">
-            <span class="avatar crew" aria-hidden="true">HQ</span>
-            <div>
-              <h2>Dinner Elf HQ</h2>
-              <p>Communicator, Chef, and Shopper.</p>
-            </div>
-          </header>
-          <ol class="thread" id="crew-thread" aria-live="polite"></ol>
-        </section>
+          <section class="panel chat-panel crew-panel pane" data-pane="hq" aria-label="Crew conversation">
+            <header class="panel-head">
+              <span class="avatar crew" aria-hidden="true">HQ</span>
+              <div>
+                <h2>Dinner Elf HQ</h2>
+                <p>Communicator, Chef, and Shopper.</p>
+              </div>
+            </header>
+            <ol class="thread" id="crew-thread" aria-live="polite"></ol>
+          </section>
 
-        <section class="panel cart-panel" aria-label="Shopping cart">
-          <header class="panel-head">
-            <span class="avatar cart" aria-hidden="true">🛒</span>
-            <div>
-              <h2>Cart</h2>
-              <p>Shopper's picks. You check out.</p>
-            </div>
-          </header>
-          <p class="cart-empty" id="cart-empty">Shopper is waiting on the menu.</p>
-          <ol class="cart-items" id="cart-items"></ol>
-          <p class="cart-note" id="cart-note" hidden></p>
-          <p class="cart-total" id="cart-total" hidden></p>
-        </section>
+          <section class="panel cart-panel pane" data-pane="cart" aria-label="Shopping cart">
+            <header class="panel-head">
+              <span class="avatar cart" aria-hidden="true">🛒</span>
+              <div>
+                <h2>Cart</h2>
+                <p>Shopper's picks. You check out.</p>
+              </div>
+              <button type="button" class="text-button cart-expand" id="cart-expand" hidden>View all</button>
+            </header>
+            <p class="cart-empty" id="cart-empty">The cart is waiting for the menu. Shopper will add ingredients here.</p>
+            <ol class="cart-items" id="cart-items"></ol>
+            <p class="cart-note" id="cart-note" hidden></p>
+            <p class="cart-total" id="cart-total" hidden></p>
+            <button type="button" class="button secondary" id="cart-retry" hidden>Retry grocery pricing</button>
+          </section>
         </div>
       </main>
     </div>
 
-    <script src="js/config.js"></script>
-    <script src="js/app.js"></script>
+    <dialog class="recipe-dialog" id="recipe-dialog" aria-labelledby="recipe-title">
+      <div class="recipe-card">
+        <header class="recipe-card-head">
+          <div>
+            <p class="menu-kicker" id="recipe-course">Starter</p>
+            <h2 id="recipe-title">Recipe</h2>
+            <p id="recipe-description"></p>
+            <p id="recipe-source" hidden></p>
+            <ul id="recipe-meta" class="recipe-meta"></ul>
+          </div>
+          <button type="button" class="icon-button recipe-close" id="recipe-close" aria-label="Close recipe">×</button>
+        </header>
+        <div class="recipe-card-body">
+          <h3>Ingredients</h3>
+          <ul id="recipe-ingredients"></ul>
+          <h3>Method</h3>
+          <ol id="recipe-steps"></ol>
+          <p class="menu-review" id="recipe-diet"></p>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="cart-dialog" id="cart-dialog" aria-labelledby="cart-dialog-title">
+      <div class="cart-sheet">
+        <header class="cart-sheet-head">
+          <div>
+            <p class="menu-kicker">Shopping list</p>
+            <h2 id="cart-dialog-title">Grocery cart</h2>
+            <p id="cart-dialog-meta"></p>
+          </div>
+          <button type="button" class="icon-button recipe-close" id="cart-close" aria-label="Close cart">×</button>
+        </header>
+        <div class="cart-sheet-body" id="cart-dialog-body"></div>
+        <footer class="cart-sheet-foot" id="cart-dialog-foot"></footer>
+      </div>
+    </dialog>
+
+    <dialog class="confirm-dialog" id="confirm-dialog">
+      <form method="dialog" class="confirm-card">
+        <h2 id="confirm-title">Delete this dinner?</h2>
+        <p id="confirm-copy">This removes the guest list, chat, menu, and cart for the current dinner. This cannot be undone.</p>
+        <div class="confirm-actions">
+          <button type="submit" class="button ghost" value="cancel">Keep dinner</button>
+          <button type="submit" class="button danger" value="confirm" id="confirm-accept">Delete dinner</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="js/config.js?v=20261224r"></script>
+    <script src="js/app.js?v=20261224r"></script>
   </body>
 </html>

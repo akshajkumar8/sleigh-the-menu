@@ -23,7 +23,8 @@ def client() -> AsyncOpenAI:
     if not settings.xai_api_key:
         raise NoApiKey("XAI_API_KEY is not set. Put it in backend/.env or the process environment, or start with MOCK_LLM=1 for the demonstration.")
     if _client is None:
-        _client = AsyncOpenAI(api_key=settings.xai_api_key, base_url=settings.xai_base_url)
+        # Application code owns retries. SDK retries would multiply 429 traffic.
+        _client = AsyncOpenAI(api_key=settings.xai_api_key, base_url=settings.xai_base_url, max_retries=0)
     return _client
 
 

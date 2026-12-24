@@ -826,19 +826,24 @@ async def extract_guest_reply(text: str, previous: dict | None = None) -> GuestR
                         "course_preferences": previous.get("course_preferences"),
                     }
                 )
-            response = await client().responses.create(
-                model=settings.xai_model,
-                instructions=EXTRACT_INSTRUCTIONS,
-                input=[{"role": "user", "content": (context + "\n\nGuest reply:\n" + (text or ""))[:4000]}],
-                store=False,
-                text={
-                    "format": {
-                        "type": "json_schema",
-                        "name": "guest_reply",
-                        "schema": GUEST_REPLY_SCHEMA,
-                        "strict": True,
-                    }
-                },
+            from .retry import call_with_retry
+
+            response = await call_with_retry(
+                lambda: client().responses.create(
+                    model=settings.xai_model,
+                    instructions=EXTRACT_INSTRUCTIONS,
+                    input=[{"role": "user", "content": (context + "\n\nGuest reply:\n" + (text or ""))[:4000]}],
+                    store=False,
+                    text={
+                        "format": {
+                            "type": "json_schema",
+                            "name": "guest_reply",
+                            "schema": GUEST_REPLY_SCHEMA,
+                            "strict": True,
+                        }
+                    },
+                ),
+                label="guest_extraction",
             )
             raw_payload = _json_object(getattr(response, "output_text", "") or "")
             modeled = validate_model_reply(raw_payload)
@@ -853,12 +858,13 @@ async def extract_guest_reply(text: str, previous: dict | None = None) -> GuestR
             modeled = validate_extracted_reply(modeled, text)
             log.info("guest_extraction method=grok model=%s validated=1 attempt=%s", settings.xai_model, attempt + 1)
             return modeled
-        except ValidationError:
+        except (ValidationError, ValueError):
             last_error = "schema_validation"
             log.info("guest_extraction method=grok validated=0 reason=schema_validation attempt=%s", attempt + 1)
         except Exception as exc:  # noqa: BLE001
             last_error = type(exc).__name__
             log.info("guest_extraction method=grok failed reason=%s attempt=%s", last_error, attempt + 1)
+            break
     previous_allergies = []
     if previous:
         try:

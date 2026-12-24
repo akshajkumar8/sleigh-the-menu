@@ -776,7 +776,12 @@
 
   function reloadDinner() {
     if (!dinnerId) return;
-    loadDinner(dinnerId).then(applyState).catch(function () {});
+    var id = dinnerId;
+    var seq = bootSeq;
+    loadDinner(id).then(function (state) {
+      if (seq !== bootSeq || dinnerId !== id) return;
+      applyState(state);
+    }).catch(function () {});
   }
 
   function connect(afterId) {

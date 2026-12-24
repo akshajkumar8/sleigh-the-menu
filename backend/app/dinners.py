@@ -655,6 +655,11 @@ def store_inbound(message_id: str, dinner_id: str, guest_id: str, body: str):
     )
 
 
+def delete_inbound(message_id: str):
+    if message_id:
+        _x("DELETE FROM inbound_replies WHERE message_id=?", (message_id,))
+
+
 def inbound_replies(did: str, guest_id: str | None = None) -> list[dict]:
     if guest_id:
         rows = _q(
@@ -848,25 +853,73 @@ def invitations(did: str) -> list[dict]:
     return [dict(zip(keys, row)) for row in rows]
 
 
-def invitation_by_message(message_id: str) -> dict | None:
-    row = _q("SELECT id,dinner_id,guest_id,recipient,token,status,thread_id FROM invitations WHERE message_id=? OR provider_id=?", (message_id, message_id))
-    if not row:
+def _invitation_dict(row) -> dict:
+    keys = (
+        "id", "dinner_id", "guest_id", "recipient", "token", "status", "thread_id",
+        "message_id", "provider_id", "submitted", "last_inbound_id",
+    )
+    return dict(zip(keys, row))
+
+
+def _message_id_variants(message_id: str) -> tuple[str, ...]:
+    raw = (message_id or "").strip()
+    bare = raw.strip("<>")
+    variants = []
+    for item in (raw, bare, f"<{bare}>" if bare else ""):
+        if item and item not in variants:
+            variants.append(item)
+    return tuple(variants)
+
+
+def invitation_by_id(invitation_id: str) -> dict | None:
+    if not invitation_id:
         return None
-    keys = ("id", "dinner_id", "guest_id", "recipient", "token", "status", "thread_id")
-    return dict(zip(keys, row[0]))
+    rows = _q(
+        "SELECT id,dinner_id,guest_id,recipient,token,status,thread_id,message_id,provider_id,submitted,last_inbound_id "
+        "FROM invitations WHERE id=?",
+        (invitation_id,),
+    )
+    if len(rows) != 1:
+        return None
+    return _invitation_dict(rows[0])
+
+
+def invitation_matches_for_message(message_id: str) -> list[dict]:
+    variants = _message_id_variants(message_id)
+    if not variants:
+        return []
+    placeholders = ",".join("?" for _ in variants)
+    rows = _q(
+        "SELECT id,dinner_id,guest_id,recipient,token,status,thread_id,message_id,provider_id,submitted,last_inbound_id "
+        f"FROM invitations WHERE message_id IN ({placeholders}) OR provider_id IN ({placeholders}) OR last_inbound_id IN ({placeholders})",
+        variants + variants + variants,
+    )
+    return [_invitation_dict(row) for row in rows]
+
+
+def invitation_by_message(message_id: str) -> dict | None:
+    matches = invitation_matches_for_message(message_id)
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def invitations_by_thread(thread_id: str) -> list[dict]:
+    if not thread_id:
+        return []
+    rows = _q(
+        "SELECT id,dinner_id,guest_id,recipient,token,status,thread_id,message_id,provider_id,submitted,last_inbound_id "
+        "FROM invitations WHERE thread_id=?",
+        (thread_id,),
+    )
+    return [_invitation_dict(row) for row in rows]
 
 
 def invitation_by_thread(thread_id: str) -> dict | None:
-    if not thread_id:
+    matches = invitations_by_thread(thread_id)
+    if len(matches) != 1:
         return None
-    row = _q(
-        "SELECT id,dinner_id,guest_id,recipient,token,status,thread_id FROM invitations WHERE thread_id=? ORDER BY submitted DESC",
-        (thread_id,),
-    )
-    if not row:
-        return None
-    keys = ("id", "dinner_id", "guest_id", "recipient", "token", "status", "thread_id")
-    return dict(zip(keys, row[0]))
+    return matches[0]
 
 
 def invitations_for_recipient(email: str) -> list[dict]:
@@ -897,6 +950,12 @@ def claim_mail(message_id: str, dinner_id: str | None = None) -> bool:
         )
         _db.commit()
         return cur.rowcount == 1
+
+
+def unclaim_mail(message_id: str):
+    """Release a claim so a legitimate reply can be retried after a processing failure."""
+    if message_id:
+        _x("DELETE FROM processed_mail WHERE message_id=?", (message_id,))
 
 
 def mark_mail(message_id: str, dinner_id: str | None):

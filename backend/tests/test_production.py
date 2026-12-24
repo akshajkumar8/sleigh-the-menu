@@ -149,7 +149,12 @@ def test_webhook_auth_and_duplicate_delivery(monkeypatch):
     dinner_id = dinners.create(mode="live")
     guest_id = dinners.upsert_guest(dinner_id, "Sarah", "sarah@example.com")
     dinners.add_invitation(dinner_id, guest_id, "sarah@example.com", "stm-abc123def0")
-    dinners.update_invitation(dinners.invitations(dinner_id)[0]["id"], thread_id="thread-prod", message_id="<invite@example.com>")
+    dinners.update_invitation(
+        dinners.invitations(dinner_id)[0]["id"],
+        thread_id="thread-prod",
+        message_id="<invite@example.com>",
+        submitted=time.time(),
+    )
     event = {
         "event_id": "evt_prod_1",
         "event_type": "message.received",
@@ -158,6 +163,7 @@ def test_webhook_auth_and_duplicate_delivery(monkeypatch):
             "thread_id": "thread-prod",
             "from": "sarah@example.com",
             "extracted_text": "Yes, I am attending. No allergies.",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         },
     }
     payload = json.dumps(event).encode()
@@ -265,7 +271,12 @@ def test_webhook_accepts_official_from_list(monkeypatch):
     dinner_id = dinners.create(mode="live")
     guest_id = dinners.upsert_guest(dinner_id, "Sarah", "sarah@example.com")
     dinners.add_invitation(dinner_id, guest_id, "sarah@example.com", "stm-abc123def0")
-    dinners.update_invitation(dinners.invitations(dinner_id)[0]["id"], thread_id="thread-from-list", message_id="<invite@example.com>")
+    dinners.update_invitation(
+        dinners.invitations(dinner_id)[0]["id"],
+        thread_id="thread-from-list",
+        message_id="<invite@example.com>",
+        submitted=time.time(),
+    )
     event = {
         "event_id": "evt_from_list",
         "event_type": "message.received",
@@ -274,6 +285,7 @@ def test_webhook_accepts_official_from_list(monkeypatch):
             "thread_id": "thread-from-list",
             "from_": ["sarah@example.com"],
             "extracted_text": "Yes, I am attending. No allergies.",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         },
     }
     payload = json.dumps(event).encode()

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import time
 
 from fastapi.testclient import TestClient
 
@@ -55,6 +56,7 @@ def test_reply_correlates_by_thread_and_extracts_diet(monkeypatch):
         "extracted_text": "Yes, I'll be there. I'm vegetarian and allergic to peanuts.",
         "in_reply_to": sent["message_id"],
         "references": [sent["message_id"]],
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     assert asyncio.run(mailbox.ingest_agentmail(message)) is True
     assert asyncio.run(mailbox.ingest_agentmail(message)) is False
@@ -72,6 +74,7 @@ def test_wrong_sender_is_quarantined(monkeypatch):
         "thread_id": sent["thread_id"],
         "from": "other@example.com",
         "extracted_text": "I am vegan.",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     assert asyncio.run(mailbox.ingest_agentmail(message)) is False
     assert dinners.guest_list(dinner_id)[0]["status"] == "invited"
@@ -89,6 +92,7 @@ def test_webhook_signature_and_inbound_reply(monkeypatch):
             "thread_id": sent["thread_id"],
             "from": "sarah@example.com",
             "extracted_text": "Count me in. No allergies.",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         },
     }
     payload = json.dumps(event).encode()
@@ -135,7 +139,9 @@ def test_duplicate_inbound_mail_is_stored_once(monkeypatch):
         "from": "Sarah <sarah@example.com>",
         "subject": "Re: dinner",
         "extracted_text": "I'm vegetarian and attending.",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+    dinners.update_invitation(dinners.invitations(dinner_id)[0]["id"], submitted=time.time())
     assert asyncio.run(mailbox.ingest_agentmail(message)) is True
     assert asyncio.run(mailbox.ingest_agentmail(message)) is False
     guest = dinners.guest_list(dinner_id)[0]

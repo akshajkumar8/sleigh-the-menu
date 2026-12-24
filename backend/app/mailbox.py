@@ -8,6 +8,7 @@ import json
 import re
 import secrets
 import time
+from datetime import datetime
 from email.utils import parseaddr
 
 from . import agentmail, dinners, hostverify, limits
@@ -16,6 +17,9 @@ from .settings import settings
 from .tools import ToolNotConfigured
 
 TOKEN_RE = re.compile(r"\bstm-[a-f0-9]{10}\b", re.I)
+# AgentMail timestamps and local invitation clocks can differ by a few seconds.
+# Two minutes is unnecessary and would accept mail that arrived before the invitation.
+CLOCK_SKEW_SECONDS = 15
 QUOTE_RE = re.compile(r"\nOn .+ wrote:\n|\n-----Original Message-----|\nFrom: .+\nSent: ", re.I)
 AUTO_RE = re.compile(r"out of (the )?office|automatic reply|auto[- ]reply|mail delivery failed|undeliverable", re.I)
 
@@ -269,34 +273,99 @@ def correlate(headers: dict, recipient_hint: str | None = None) -> dict | None:
     return None
 
 
-def correlate_agentmail(message: dict) -> dict | None:
-    thread_id = message.get("thread_id") or ""
-    found = dinners.invitation_by_thread(thread_id)
-    if found:
-        return {**found, "invitation_id": found["id"]}
-    ids = []
+def _normalize_message_id(value: str) -> str:
+    return str(value or "").strip().strip("<>")
+
+
+def message_timestamp(message: dict) -> float | None:
+    raw = message.get("timestamp") or message.get("created_at")
+    if raw in (None, ""):
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    text = str(raw).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
+
+
+def _header_ids(message: dict) -> list[str]:
+    ids: list[str] = []
     if message.get("in_reply_to"):
         ids.append(str(message["in_reply_to"]))
-    ids.extend(str(item) for item in (message.get("references") or []))
+    references = message.get("references") or []
+    if isinstance(references, str):
+        ids.extend(re.findall(r"<[^>]+>|\S+", references))
+    else:
+        ids.extend(str(item) for item in references)
     headers = message.get("headers") or {}
     if isinstance(headers, dict):
         ids.extend(re.findall(r"<[^>]+>|\S+", str(headers.get("In-Reply-To") or headers.get("in-reply-to") or "")))
         ids.extend(re.findall(r"<[^>]+>|\S+", str(headers.get("References") or headers.get("references") or "")))
-    for message_id in ids:
-        found = dinners.invitation_by_message(message_id.strip("<>"))
-        if found:
-            return {**found, "invitation_id": found["id"]}
+    seen = set()
+    ordered = []
+    for item in ids:
+        key = _normalize_message_id(item)
+        if key and key not in seen:
+            seen.add(key)
+            ordered.append(item)
+    return ordered
+
+
+def _invitation_match(found: dict | None, how: str) -> dict | None:
+    if not found:
+        return None
+    return {**found, "invitation_id": found.get("invitation_id") or found["id"], "match": how}
+
+
+def correlate_agentmail(message: dict) -> dict | None:
+    matched: dict[str, dict] = {}
+    header_hit = False
+    for message_id in _header_ids(message):
+        rows = dinners.invitation_matches_for_message(message_id)
+        if len(rows) > 1:
+            return None
+        if len(rows) == 1:
+            header_hit = True
+            matched[rows[0]["id"]] = _invitation_match(rows[0], "headers")
+    thread_id = message.get("thread_id") or ""
+    thread_matches = dinners.invitations_by_thread(thread_id)
+    if len(thread_matches) > 1:
+        return None
+    if len(thread_matches) == 1:
+        current = matched.get(thread_matches[0]["id"])
+        matched[thread_matches[0]["id"]] = current or _invitation_match(thread_matches[0], "thread")
     token_match = TOKEN_RE.search(str(message.get("subject") or ""))
+    token_hit = False
     if token_match:
         found = dinners.guest_by_token(token_match.group(0).lower())
         if found:
-            return found
-    sender = _sender_email(message.get("from") or message.get("from_"))
-    matches = dinners.invitations_for_recipient(sender) if sender else []
-    if len(matches) == 1:
-        found = matches[0]
-        return {**found, "invitation_id": found["id"]}
-    return None
+            invitation = dinners.invitation_by_id(found.get("invitation_id") or "")
+            if invitation:
+                token_hit = True
+                current = matched.get(invitation["id"])
+                matched[invitation["id"]] = current or _invitation_match(invitation, "token")
+    if len(matched) != 1:
+        return None
+    chosen = next(iter(matched.values()))
+    if header_hit:
+        chosen["match"] = "headers"
+    elif token_hit:
+        chosen["match"] = "token"
+    return chosen
+
+
+def reply_belongs_to_invitation(message: dict, matched: dict) -> bool:
+    submitted = matched.get("submitted")
+    if submitted in (None, ""):
+        return False
+    received = message_timestamp(message)
+    if received is None:
+        return matched.get("match") in {"headers", "token"}
+    return received + CLOCK_SKEW_SECONDS >= float(submitted)
 
 
 async def poll_once() -> int:
@@ -316,17 +385,22 @@ async def apply_reply(did: str, guest_id: str, body: str, message_id: str | None
         body = sanitize_guest_text(body)
         if message_id and any(item["message_id"] == message_id for item in dinners.inbound_replies(did, guest_id)):
             return False
-        if message_id:
-            dinners.store_inbound(message_id, did, guest_id, body)
-            token_row = next((inv for inv in dinners.invitations(did) if inv["guest_id"] == guest_id), None)
-            if token_row:
-                dinners.update_invitation(token_row["id"], last_inbound_id=message_id)
         previous = guest.get("reply")
         incoming = await extract_guest_reply(body, previous)
         incoming.message_id = message_id
         incoming.received_at = received_at or time.time()
         merged = merge_reply(previous, incoming)
-        return await _commit_reply(did, guest, merged, previous, body, send_email=True)
+        if message_id:
+            dinners.store_inbound(message_id, did, guest_id, body)
+            token_row = next((inv for inv in dinners.invitations(did) if inv["guest_id"] == guest_id), None)
+            if token_row:
+                dinners.update_invitation(token_row["id"], last_inbound_id=message_id)
+        try:
+            return await _commit_reply(did, guest, merged, previous, body, send_email=True)
+        except Exception:
+            if message_id:
+                dinners.delete_inbound(message_id)
+            raise
 
 
 def _guest_clarification_needed(reply, text: str) -> bool:
@@ -530,28 +604,31 @@ async def ingest_agentmail(message: dict) -> bool:
     if not body:
         # A list preview is truncated. Do not treat it as the guest's full reply.
         return False
-    body = sanitize_guest_text(body)
-    sender = _sender_email(message.get("from") or message.get("from_"))
-    matched = correlate_agentmail(message)
-    if not matched:
-        dinners.mark_mail(mid, None)
-        dinners.quarantine(mid, "could not match invitation")
+    if not dinners.claim_mail(mid):
         return False
-    if sender and sender != matched["recipient"]:
-        dinners.mark_mail(mid, matched["dinner_id"])
-        dinners.quarantine(mid, "sender did not match the invited guest")
-        return False
-    subject = message.get("subject") or ""
-    if AUTO_RE.search(subject + " " + body):
-        dinners.mark_mail(mid, matched["dinner_id"])
-        dinners.post_hq(matched["dinner_id"], "communicator", "An automatic reply arrived and was not treated as a guest response.")
-        return False
-    if not body:
-        dinners.mark_mail(mid, matched["dinner_id"])
-        return False
-    dinners.mark_mail(mid, matched["dinner_id"])
-    await apply_reply(matched["dinner_id"], matched["guest_id"], body, message_id=mid)
-    return True
+    try:
+        body = sanitize_guest_text(body)
+        sender = _sender_email(message.get("from") or message.get("from_"))
+        matched = correlate_agentmail(message)
+        if not matched:
+            dinners.quarantine(mid, "could not match invitation")
+            return False
+        if not reply_belongs_to_invitation(message, matched):
+            dinners.quarantine(mid, "reply predates the invitation or could not be timed")
+            return False
+        recipient = (matched.get("recipient") or "").lower()
+        if not sender or sender != recipient:
+            dinners.quarantine(mid, "sender did not match the invited guest")
+            return False
+        subject = message.get("subject") or ""
+        if AUTO_RE.search(subject + " " + body):
+            dinners.post_hq(matched["dinner_id"], "communicator", "An automatic reply arrived and was not treated as a guest response.")
+            return False
+        await apply_reply(matched["dinner_id"], matched["guest_id"], body, message_id=mid)
+        return True
+    except Exception:
+        dinners.unclaim_mail(mid)
+        raise
 
 
 def _safe_body_url(url: str) -> bool:
@@ -586,12 +663,23 @@ async def _fetch_body_url(url: str) -> str:
 
 async def ingest_webhook(event: dict) -> bool:
     event_id = event.get("event_id") or ""
-    if event_id and not dinners.claim_mail(f"event:{event_id}"):
+    event_key = f"event:{event_id}" if event_id else ""
+    if event_key and not dinners.claim_mail(event_key):
         return False
-    if event.get("event_type") != "message.received":
-        return False
-    message = event.get("message") or {}
-    return await ingest_agentmail(message)
+    try:
+        if event.get("event_type") != "message.received":
+            return False
+        message = event.get("message") or {}
+        stored = await ingest_agentmail(message)
+        mid = message.get("message_id") or message.get("id") or ""
+        if not stored and mid and not dinners.mail_seen(mid) and event_key:
+            # The body was not ready yet. Allow the webhook or poller to retry.
+            dinners.unclaim_mail(event_key)
+        return stored
+    except Exception:
+        if event_key:
+            dinners.unclaim_mail(event_key)
+        raise
 
 
 def start_poller():

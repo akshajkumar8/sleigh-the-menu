@@ -373,7 +373,7 @@ def extract_reply(text: str) -> GuestReply:
         reply.attendance = "maybe"
         reply.requires_clarification = True
         reply.clarification_question = "Will you be able to join the dinner?"
-    elif re.search(r"\b(i'?ll be there|i will be there|yes,? i|count me in|see you|attending|i can come)\b", low):
+    elif re.search(r"\b(i'?ll be there|i will be there|i will attend|i'?ll attend|yes,? i|count me in|see you|attending|i can come)\b", low):
         reply.attendance = "attending"
     elif re.search(r"^\s*yes\b", low):
         reply.attendance = "attending"
@@ -537,10 +537,6 @@ def extract_reply(text: str) -> GuestReply:
             seen.add(item.ingredient)
             allergies.append(item)
     reply.allergies = allergies
-    if reply.attendance == "unknown" and (
-        reply.dietary_restrictions or reply.allergies or reply.intolerances or reply.diet not in {"unknown", "none"}
-    ):
-        reply.attendance = "attending"
     enjoyed = set(reply.foods_eaten) | set(enjoyed_foods(raw))
     confirmed = {a.ingredient for a in reply.allergies}
     if enjoyed & confirmed:
@@ -754,6 +750,13 @@ def validate_extracted_reply(modeled: GuestReply, text: str) -> GuestReply:
     if modeled.diet == "non_vegetarian":
         modeled.dietary_restrictions = [item for item in modeled.dietary_restrictions if item != "vegetarian"]
     stated = extract_reply(text)
+    if stated.attendance != "unknown":
+        modeled.attendance = stated.attendance
+        if stated.attendance == "maybe":
+            modeled.requires_clarification = True
+            modeled.clarification_question = stated.clarification_question or modeled.clarification_question
+    elif modeled.attendance == "attending":
+        modeled.attendance = "unknown"
     if stated.diet == "non_vegetarian" and modeled.diet in {"unknown", "vegetarian"}:
         modeled.diet = "non_vegetarian"
         modeled.dietary_restrictions = [item for item in modeled.dietary_restrictions if item != "vegetarian"]

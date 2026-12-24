@@ -1119,9 +1119,43 @@
     if (status) status.textContent = text || "";
   }
 
+  var turnstileWidgetId = null;
+  var turnstileReadyToken = "";
+
   function turnstileToken() {
+    if (turnstileReadyToken) return turnstileReadyToken;
+    if (window.turnstile && turnstileWidgetId !== null) {
+      try {
+        var widgetToken = window.turnstile.getResponse(turnstileWidgetId);
+        if (widgetToken) return widgetToken;
+      } catch (error) {}
+    }
     var input = document.querySelector("#turnstile-box [name='cf-turnstile-response']");
     return input ? input.value : "";
+  }
+
+  function resetTurnstile() {
+    turnstileReadyToken = "";
+    if (window.turnstile && turnstileWidgetId !== null) {
+      try { window.turnstile.reset(turnstileWidgetId); } catch (error) {}
+    }
+  }
+
+  function renderTurnstile() {
+    var box = document.getElementById("turnstile-box");
+    if (!box || !window.turnstile || turnstileWidgetId !== null) return;
+    turnstileWidgetId = window.turnstile.render(box, {
+      sitekey: publicConfig.turnstile_site_key,
+      callback: function (token) {
+        turnstileReadyToken = token || "";
+      },
+      "expired-callback": function () {
+        turnstileReadyToken = "";
+      },
+      "error-callback": function () {
+        turnstileReadyToken = "";
+      },
+    });
   }
 
   function ensureTurnstile() {
@@ -1130,25 +1164,32 @@
     box.hidden = false;
     if (box.dataset.ready) return;
     box.dataset.ready = "1";
+    if (window.turnstile) {
+      renderTurnstile();
+      return;
+    }
     var script = document.createElement("script");
-    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js";
+    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
     script.async = true;
-    script.onload = function () {
-      if (window.turnstile) window.turnstile.render(box, { sitekey: publicConfig.turnstile_site_key });
-    };
+    script.onload = renderTurnstile;
     document.head.appendChild(script);
   }
 
   function waitForTurnstile(timeoutMs) {
     if (!publicConfig.turnstile_site_key) return Promise.resolve("");
     ensureTurnstile();
+    var existing = turnstileToken();
+    if (existing) return Promise.resolve(existing);
+    if (window.turnstile && turnstileWidgetId !== null && window.turnstile.isExpired && window.turnstile.isExpired(turnstileWidgetId)) {
+      resetTurnstile();
+    }
     var started = Date.now();
     return new Promise(function (resolve, reject) {
       (function poll() {
         var token = turnstileToken();
         if (token) return resolve(token);
-        if (Date.now() - started > (timeoutMs || 8000)) {
-          return reject(new Error("Complete the anti-abuse check, then try again."));
+        if (Date.now() - started > (timeoutMs || 20000)) {
+          return reject(new Error("The anti-abuse check did not finish. Try again."));
         }
         setTimeout(poll, 150);
       })();
@@ -1163,6 +1204,12 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: email, turnstile_token: token }),
+      }).then(function (result) {
+        resetTurnstile();
+        return result;
+      }, function (error) {
+        resetTurnstile();
+        throw error;
       });
     }).then(function () {
       verificationStatus("Check your email for a 6-digit code.");

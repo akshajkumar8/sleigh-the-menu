@@ -55,6 +55,10 @@ def test_privacy_page_and_owner_can_delete_dinner():
     assert privacy.status_code == 200
     assert "AgentMail" in privacy.text
     assert "Gmail" not in privacy.text and "SendGrid" not in privacy.text
+    assert "We use Cloudflare Turnstile to help prevent automated abuse and protect the application." in privacy.text
+    assert "Turnstile operates in the background" in privacy.text
+    assert 'href="https://www.cloudflare.com/turnstile-privacy-policy/"' in privacy.text
+    assert "Cloudflare's Turnstile Privacy Addendum" in privacy.text
     assert other.delete(f"/dinners/{dinner['id']}").status_code == 404
     deleted = owner.delete(f"/dinners/{dinner['id']}")
     assert deleted.status_code == 200

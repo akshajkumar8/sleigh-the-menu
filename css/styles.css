@@ -790,6 +790,7 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
 .invite-actions { display: flex; gap: 8px; margin-top: 8px; }
 .invite-verify { margin-top: 8px; }
 .invite-verify-status { min-height: 1.2em; color: #ffe3a4; }
+#turnstile-box { margin: 0; padding: 0; min-height: 0; }
 .invite-confirm .button.ghost {
   background: #fff8f2;
   color: #6d1a3a;

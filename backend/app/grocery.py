@@ -1,8 +1,10 @@
 """Deterministic grocery-list construction from saved recipes."""
 from __future__ import annotations
 
-from . import dinners
+from . import dinners, price_catalog
 from .recipes import ingredient_name, retailer_search_url
+
+FALLBACK_NOTE = "Estimated from the fallback price catalog"
 
 
 def _quantity(ingredient: dict) -> str:
@@ -33,13 +35,39 @@ def fill_cart_from_recipes(did: str) -> dict:
                 None,
                 "Walmart",
                 retailer_search_url("Walmart", name, quantity),
-                "Price unavailable until grocery pricing finishes.",
+                None,
                 price_status="unavailable",
             )
             existing.add(name.lower())
             added += 1
     cart = dinners.cart_state(did)
     cart["added_from_recipes"] = added
+    return cart
+
+
+def apply_fallback_prices(did: str) -> dict:
+    """Fill still-unpriced cart lines from the maintained catalog. Never marks a price verified."""
+    applied = 0
+    for item in dinners.cart_state(did)["items"]:
+        if item.get("price") is not None:
+            continue
+        entry = price_catalog.lookup(item.get("item") or "")
+        if not entry:
+            continue
+        dinners.set_cart_item(
+            did,
+            item["course"],
+            item["item"],
+            item["quantity"],
+            entry["price"],
+            item.get("store") or "Walmart",
+            item.get("url"),
+            f"{FALLBACK_NOTE} for {entry['package']}.",
+            price_status="estimated",
+        )
+        applied += 1
+    cart = dinners.cart_state(did)
+    cart["fallback_applied"] = applied
     return cart
 
 

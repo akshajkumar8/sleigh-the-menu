@@ -90,6 +90,9 @@ async def submit(did: str, text: str, wait: bool = False, job: str = "chat") -> 
     st = _run(did)
     async with st.lock:
         if st.running:
+            if job == "shop" and any(item.job == "shop" for item in st.inbox):
+                log.info("shop_job deduped dinner=%s reason=already_queued", did)
+                return {"queued": True, "deduped": True}
             p = Pending(text, mid_run=True, job=job)
             st.inbox.append(p)
             if job == "chat":
@@ -132,6 +135,7 @@ async def _worker(did: str, st: DinnerRun, first: Pending | str):
                 left, st.inbox[:] = list(st.inbox), []
                 if not left:  # atomic with respect to submit(): a later message starts a fresh worker
                     st.running = False
+                    dinners.release_shop_job(did)
                     dinners.prune_tokens(did)
                     dinners.emit(did, "run.state", {"running": False})
                     dinners.emit(did, "done", {})
@@ -141,6 +145,7 @@ async def _worker(did: str, st: DinnerRun, first: Pending | str):
     finally:
         if st.running:  # only reachable on cancellation
             st.running = False
+            dinners.release_shop_job(did)
             dinners.emit(did, "done", {})
 
 
@@ -225,14 +230,17 @@ async def _after_turn(did: str) -> None:
     current = dinners.current_error(did)
     if current and current.get("scope") == "shopping":
         grocery.fill_cart_from_recipes(did)
+        grocery.apply_fallback_prices(did)
         return
     if launch_flow and grocery.menu_and_recipes_ready(did):
         grocery.fill_cart_from_recipes(did)
+        grocery.apply_fallback_prices(did)
     if launch_flow and complete.cart_ready(did):
         complete.maybe_complete(did)
         return
     if launch_flow and _shopping_incomplete(did):
         grocery.fill_cart_from_recipes(did)
+        grocery.apply_fallback_prices(did)
         if complete.cart_ready(did):
             complete.maybe_complete(did)
             dinners.set_error(
@@ -259,6 +267,7 @@ async def _handle_run_error(did: str, exc: BaseException, detail: str | None = N
     menu_ready = grocery.menu_and_recipes_ready(did) or not dinners.menu(did)["is_empty"]
     if menu_ready and (_shopping_incomplete(did) or dinners.workflow(did) in {"finding_groceries", "dinner_ready"}):
         grocery.fill_cart_from_recipes(did)
+        grocery.apply_fallback_prices(did)
         if complete.cart_ready(did):
             complete.maybe_complete(did)
         dinners.set_workflow(did, "dinner_ready" if complete.cart_ready(did) else "finding_groceries")

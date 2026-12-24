@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:4173,http://127.0.0.1:4173,http://localhost:8000,http://127.0.0.1:8000"
     max_tool_rounds: int = 12
     max_model_calls_per_dinner: int = 40
+    grocery_price_timeout_seconds: float = 50
     max_guests: int = Field(default=25, validation_alias=AliasChoices("max_guests_per_dinner", "max_guests"))
 
     mock_llm: bool = False

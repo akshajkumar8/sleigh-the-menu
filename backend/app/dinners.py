@@ -63,7 +63,7 @@ with _lock:
         ("cuisine", "TEXT"), ("diner_count", "INTEGER"), ("host_attending", "INTEGER"), ("revision", "INTEGER"),
         ("timezone", "TEXT"), ("current_error", "TEXT"), ("completion_revision", "INTEGER"),
         ("host_email", "TEXT"), ("host_verified", "INTEGER"), ("proceed_available", "INTEGER"),
-        ("message_count", "INTEGER"),
+        ("message_count", "INTEGER"), ("shop_lock", "REAL"),
     ):
         if col not in cols:
             _db.execute(f"ALTER TABLE dinners ADD COLUMN {col} {decl}")
@@ -126,6 +126,30 @@ def owned_by(did: str, owner_hash: str) -> bool:
 def mode(did: str) -> str:
     row = _q("SELECT mode FROM dinners WHERE id=?", (did,))
     return (row[0][0] if row and row[0][0] else "live")
+
+
+def claim_shop_job(did: str) -> bool:
+    """Atomically mark a dinner as having one active shopping job."""
+    with _lock:
+        cur = _db.execute(
+            "UPDATE dinners SET shop_lock=? WHERE id=? AND (shop_lock IS NULL OR shop_lock=0)",
+            (time.time(), did),
+        )
+        _db.commit()
+        return cur.rowcount == 1
+
+
+def release_shop_job(did: str) -> None:
+    _x("UPDATE dinners SET shop_lock=NULL WHERE id=?", (did,))
+
+
+def shop_job_locked(did: str) -> bool:
+    row = _q("SELECT shop_lock FROM dinners WHERE id=?", (did,))
+    return bool(row and row[0][0])
+
+
+def dinner_ids() -> list[str]:
+    return [row[0] for row in _q("SELECT id FROM dinners")]
 
 
 def workflow(did: str) -> str:
@@ -281,13 +305,26 @@ def menu(did: str) -> dict:
     cart = cart_state(did)
     by_course: dict[str, float] = {}
     cart_courses = {it["course"] for it in cart["items"]}
+    unpriced_courses = set()
     for it in cart["items"]:
-        if it.get("owned") or it.get("price") is None:
+        if it.get("owned"):
+            continue
+        if it.get("price") is None:
+            unpriced_courses.add(it["course"])
             continue
         by_course[it["course"]] = round(by_course.get(it["course"], 0) + float(it["price"]), 2)
-    for c in courses:  # a course that has cart lines is priced from them
-        if c["course"] in cart_courses:
-            c["cost"] = by_course.get(c["course"], 0)
+    for c in courses:  # priced cart lines replace the Chef estimate; unknown prices keep it
+        if c["course"] not in cart_courses:
+            c["cost_status"] = "estimated" if c["cost"] is not None else None
+            continue
+        if c["course"] in by_course:
+            c["cost"] = by_course[c["course"]]
+            c["cost_status"] = "estimated"
+        elif c["course"] in unpriced_courses:
+            c["cost_status"] = "unavailable"
+        else:
+            c["cost"] = 0
+            c["cost_status"] = "owned"
     # budget math: cart total when the cart has items, else the course costs
     total = cart["purchase_total"] if cart["items"] else round(sum(c["cost"] or 0 for c in courses), 2)
     budget = d[3]

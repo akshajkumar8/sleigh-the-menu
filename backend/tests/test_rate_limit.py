@@ -87,9 +87,13 @@ def test_shopper_429_preserves_menu_recipes_and_grocery_list(monkeypatch):
     assert state["menu"]["courses"][1]["dish"]
     assert state["recipes"]["main"]["ingredients"]
     assert state["cart"]["items"]
-    assert all(item["price"] is None for item in state["cart"]["items"])
-    assert state["current_error"]["scope"] == "shopping"
-    assert state["current_error"]["retry"] == "retry-cart"
+    assert all(item["price_status"] != "verified" for item in state["cart"]["items"])
+    assert any(item["price"] is not None and item["price_status"] == "estimated" for item in state["cart"]["items"])
+    assert all(
+        item["price"] is None or "fallback price catalog" in (item.get("note") or "").lower()
+        for item in state["cart"]["items"]
+    )
+    assert state["status"] == "Dinner ready"
     monkeypatch.setattr(settings, "mock_llm", True)
 
 
@@ -197,7 +201,10 @@ def test_429_recovery_then_successful_retry(monkeypatch):
     dinner_id = dinners.create(mode="live")
     _save_italian_menu(dinner_id)
     asyncio.run(runner.submit(dinner_id, "Retry grocery pricing from the current menu.", wait=True, job="shop"))
-    assert dinners.current_error(dinner_id)["scope"] == "shopping"
+    first = dinners.state(dinner_id)
+    assert first["menu"]["courses"][0]["dish"]
+    assert first["cart"]["items"]
+    assert all(item["price_status"] != "verified" for item in first["cart"]["items"])
     asyncio.run(runner.submit(dinner_id, "Retry grocery pricing from the current menu.", wait=True, job="shop"))
     assert attempts["shopper"] == 2
     assert dinners.current_error(dinner_id) is None

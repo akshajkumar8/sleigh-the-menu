@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from bots import BOTS, resolve
-from . import access, agentmail, dinners, hostverify, limits, mailbox, runner, store, workflow
+from . import access, agentmail, dinners, hostverify, limits, mailbox, planner, runner, store, workflow
 from .agent import run_events
 from .settings import settings
 from .tools import REGISTRY
@@ -30,6 +30,7 @@ async def _retention_loop():
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     limits.purge_expired_dinners()
+    planner.recover_interrupted_jobs()
     mailbox.start_poller()
     retention = asyncio.create_task(_retention_loop())
     yield
@@ -203,11 +204,7 @@ async def retry_cart(did: str, request: Request, wait: bool = False):
     access.require_owner(request, did)
     if dinners.menu(did)["is_empty"]:
         raise HTTPException(409, "The menu is not ready yet.")
-    dinners.clear_error(did, scope="shopping")
-    dinners.set_workflow(did, "finding_groceries")
-    dinners.set_status(did, "Finding groceries")
-    res = await runner.submit(did, "Retry grocery pricing from the current menu.", wait=wait, job="shop")
-    return {"dinner_id": did, "running": not wait, "queued": res["queued"]}
+    return await planner.accept_shop_retry(did, wait=wait)
 
 
 class PantryUpdate(BaseModel):

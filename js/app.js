@@ -48,10 +48,64 @@
   var crewPinned = true;
   var lastFocus = null;
   var bannerMode = "session";
+  var retryingShopping = false;
 
   function money(value) {
-    if (value == null || value === "") return "Price unavailable";
+    if (value == null || value === "") return "Pricing unavailable";
     return "$" + Number(value).toFixed(2);
+  }
+
+  function pricingInProgress() {
+    var workflow = (dinnerState && dinnerState.workflow) || "";
+    var shoppingError = dinnerState && dinnerState.current_error && dinnerState.current_error.scope === "shopping";
+    return Boolean(dinnerState && dinnerState.running && workflow === "finding_groceries" && !shoppingError);
+  }
+
+  function unknownPriceLabel() {
+    return pricingInProgress() || retryingShopping ? "Calculating..." : "Pricing unavailable";
+  }
+
+  function courseCostLabel(course) {
+    if (!course) return "";
+    if (course.cost_status === "unavailable") {
+      if (course.cost != null && course.cost !== "") return "Est. " + money(course.cost);
+      return unknownPriceLabel();
+    }
+    if (course.cost == null || course.cost === "") return "";
+    return money(course.cost);
+  }
+
+  function groceryTotalLabel(cart) {
+    var purchase = cart && (cart.purchase_total != null ? cart.purchase_total : cart.total);
+    if (cart && cart.unpriced_count && !(Number(purchase) > 0)) return unknownPriceLabel();
+    return money(purchase || 0);
+  }
+
+  function setRetryButtons(disabled, label) {
+    retryShoppingButton.disabled = Boolean(disabled);
+    var cartRetry = document.getElementById("cart-retry");
+    if (cartRetry) {
+      cartRetry.disabled = Boolean(disabled);
+      cartRetry.textContent = label || "Retry grocery pricing";
+    }
+  }
+
+  function retryShopping() {
+    if (!dinnerId || retryingShopping) return;
+    retryingShopping = true;
+    setRetryButtons(true, "Retrying grocery pricing…");
+    setStatus("Retrying grocery pricing…");
+    request("/dinners/" + dinnerId + "/retry-cart", { method: "POST" })
+      .then(function () {
+        return loadDinner(dinnerId);
+      })
+      .then(function (state) {
+        applyState(state);
+      })
+      .catch(function () {
+        retryingShopping = false;
+        setRetryButtons(false);
+      });
   }
 
   function setStatus(text) {
@@ -294,7 +348,7 @@
         var total = cart.purchase_total != null ? cart.purchase_total : (cart.total || menu.total || 0);
         budgetLine.hidden = false;
         if (cart.unpriced_count) {
-          budgetLine.textContent = "Estimated grocery total $" + Number(total).toFixed(2) + " of $" + Number(budget).toFixed(0) +
+          budgetLine.textContent = "Estimated grocery total " + groceryTotalLabel(cart) + " of $" + Number(budget).toFixed(0) +
             " · " + cart.unpriced_count + " price" + (cart.unpriced_count === 1 ? "" : "s") + " unavailable";
         } else {
           budgetLine.textContent = total
@@ -340,7 +394,8 @@
       var bits = [];
       var time = courseTime(course);
       if (time) bits.push(time);
-      if (course.cost != null) bits.push(money(course.cost));
+      var costLabel = courseCostLabel(course);
+      if (costLabel) bits.push(costLabel);
       note.textContent = bits.join(" · ");
     });
     renderGuests((dinnerState && dinnerState.guests) || window.__sleighGuests || []);
@@ -356,7 +411,7 @@
 
   function priceLabel(item) {
     if (item.owned) return "Already have";
-    if (item.price == null || item.price_status === "unavailable") return "Price unavailable";
+    if (item.price == null || item.price_status === "unavailable") return unknownPriceLabel();
     if (item.price_status === "verified") return "Verified price " + money(item.price);
     return "Estimated price " + money(item.price);
   }
@@ -406,11 +461,11 @@
     if (cart && cart.unpriced_count) {
       return {
         label: "Priced subtotal",
-        amount: money(purchase || 0),
+        amount: groceryTotalLabel(cart),
         missing: cart.unpriced_count + (cart.unpriced_count === 1 ? " price unavailable" : " prices unavailable"),
       };
     }
-    return { label: "Estimated purchase total", amount: money(purchase || 0), missing: "" };
+    return { label: "Estimated purchase total", amount: groceryTotalLabel(cart), missing: "" };
   }
 
   function renderCart(cart) {
@@ -420,7 +475,7 @@
     var menuReady = dinnerState && dinnerState.menu && !dinnerState.menu.is_empty;
     cartEmpty.hidden = items.length > 0;
     var shoppingError = dinnerState && dinnerState.current_error && dinnerState.current_error.scope === "shopping";
-    var pricing = Boolean(dinnerState && dinnerState.running && workflow === "finding_groceries" && !shoppingError);
+    var pricing = pricingInProgress() || retryingShopping;
     cartEmpty.textContent = menuReady
       ? (shoppingError
           ? "Grocery prices need another try. The ingredient list is still here."
@@ -429,7 +484,14 @@
     cartTotal.hidden = items.length === 0;
     if (cartExpand) cartExpand.hidden = items.length === 0;
     var retry = document.getElementById("cart-retry");
-    if (retry) retry.hidden = !(menuReady && (items.length === 0 || shoppingError) && !pricing);
+    var canRetry = menuReady && !pricing && (items.length === 0 || shoppingError || (cart && cart.unpriced_count));
+    if (retry) retry.hidden = !canRetry;
+    if (!pricing) {
+      retryingShopping = false;
+      setRetryButtons(false);
+    } else {
+      setRetryButtons(true, "Retrying grocery pricing…");
+    }
     items.forEach(function (item) {
       var row = document.createElement("li");
       row.className = "cart-item";
@@ -440,15 +502,9 @@
       meta.className = "cart-meta";
       meta.textContent = [item.quantity, item.store, item.owned ? "Already have" : ""].filter(Boolean).join(" · ");
       main.append(name, meta);
-      if (item.price == null || item.price_status === "unavailable") {
-        var missing = document.createElement("span");
-        missing.className = "cart-note-line";
-        missing.textContent = "Price unavailable";
-        main.appendChild(missing);
-      }
       var price = document.createElement("span");
       price.className = "cart-price";
-      price.textContent = item.owned ? "Owned" : money(item.price);
+      price.textContent = item.owned ? "Owned" : (item.price == null || item.price_status === "unavailable" ? unknownPriceLabel() : money(item.price));
       var buy = document.createElement("a");
       buy.className = "button secondary buy";
       buy.textContent = linkLabel(item);
@@ -507,7 +563,7 @@
         var name = document.createElement("strong");
         name.textContent = item.item;
         var detail = document.createElement("p");
-        detail.textContent = [item.quantity, item.store, item.course, item.owned ? "Already have" : (item.price == null || item.price_status === "unavailable" ? "Price unavailable" : "Estimated price")].filter(Boolean).join(" · ");
+        detail.textContent = [item.quantity, item.store, item.course, item.owned ? "Already have" : (item.price == null || item.price_status === "unavailable" ? "" : "Estimated price")].filter(Boolean).join(" · ");
         info.append(name, detail);
         if (item.note) {
           var note = document.createElement("p");
@@ -523,7 +579,7 @@
           info.appendChild(link);
         }
         var price = document.createElement("strong");
-        price.textContent = item.owned ? "Already have" : money(item.price);
+        price.textContent = item.owned ? "Already have" : (item.price == null || item.price_status === "unavailable" ? unknownPriceLabel() : money(item.price));
         line.append(toggle, info, price);
         group.appendChild(line);
       });
@@ -742,6 +798,7 @@
     renderConfirm(state);
     showMode(state.mode);
     setStatus(state.status);
+    if (!state.running) retryingShopping = false;
     setWorking(Boolean(state.running) && !(state.current_error && state.current_error.scope === "shopping"));
     applyCurrentError(state);
     settleThread(managerThread);
@@ -847,6 +904,7 @@
     });
     listen("done", function () {
       liveBubble = null;
+      retryingShopping = false;
       setWorking(false);
       reloadDinner();
     });
@@ -867,6 +925,7 @@
     connect(state.last_event_id);
     setReady(true);
     applyCurrentError(state);
+    if (!state.running) retryingShopping = false;
     stripNewParam();
   }
 
@@ -1043,8 +1102,7 @@
   });
 
   retryShoppingButton.addEventListener("click", function () {
-    if (!dinnerId) return;
-    request("/dinners/" + dinnerId + "/retry-cart", { method: "POST" }).catch(function () {});
+    retryShopping();
   });
 
   document.getElementById("demo-button").addEventListener("click", function () {
@@ -1288,8 +1346,7 @@
     managerInput.placeholder = "Tell me what to change, then confirm again.";
   });
   document.getElementById("cart-retry").addEventListener("click", function () {
-    if (!dinnerId) return;
-    request("/dinners/" + dinnerId + "/retry-cart", { method: "POST" }).catch(function () {});
+    retryShopping();
   });
 
   document.getElementById("mobile-tabs").addEventListener("click", function (event) {

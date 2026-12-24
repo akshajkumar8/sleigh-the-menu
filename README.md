@@ -21,26 +21,40 @@ Holiday dinner planning has to account for several guests at once: who is coming
 
 ## Architecture
 
-Chef Santa talks with the host. Communicator, Chef, and Shopper work in Dinner Elf HQ. The FastAPI backend stores dinner state in SQLite and streams updates to the static frontend.
+Sleigh the Menu uses four AI agents powered by Grok. The FastAPI backend coordinates their workflows, persists dinner state in SQLite, and streams real-time updates to the frontend through Server-Sent Events (SSE).
 
 ```mermaid
-flowchart LR
-  Host[Host browser] --> UI[Static frontend]
-  UI --> API[FastAPI backend]
-  API --> DB[(SQLite)]
-  API --> Grok[xAI Grok]
-  API --> Mail[AgentMail]
-  Mail --> Guests[Guest inboxes]
-  Grok --> ChefSanta[Chef Santa]
-  Grok --> Communicator[Communicator]
-  Grok --> Chef[Chef]
-  Grok --> Shopper[Shopper]
+flowchart TD
+    A[Host Browser] --> B[Frontend]
+    B -->|REST API| C[FastAPI Backend]
+    C -->|Server-Sent Events| B
+
+    C <-->|Dinner State| D[(SQLite)]
+    C --> E[Agent Orchestration]
+    E <-->|Model Inference| F[xAI Grok]
+
+    subgraph Agents[AI Agents]
+        G[Chef Santa]
+        H[Communicator]
+        I[Chef]
+        J[Shopper]
+    end
+
+    E --> G
+    E --> H
+    E --> I
+    E --> J
+
+    C <-->|Invitations and Replies| K[AgentMail]
+    K <-->|Email| L[Guests]
 ```
 
-- **Chef Santa** collects the host's request and reports progress.
-- **Communicator** sends invitations and reads stored guest replies.
-- **Chef** plans the starter, main, side, and dessert, then writes recipes.
-- **Shopper** builds a grocery cart from recipe ingredients. The cart is never checked out.
+| Agent | Responsibility |
+| --- | --- |
+| **Chef Santa** | Coordinates the dinner planning workflow and communicates with the host. |
+| **Communicator** | Manages guest invitations, responses, and dietary preferences. |
+| **Chef** | Generates personalized four-course menus and structured recipes. |
+| **Shopper** | Consolidates ingredients, estimates grocery costs, and provides retailer search links. |
 
 ## Technology stack
 

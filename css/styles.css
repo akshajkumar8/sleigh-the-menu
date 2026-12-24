@@ -1035,65 +1035,147 @@ body.privacy-page {
 }
 
 .privacy-page .page {
-  width: min(42rem, calc(100% - 32px));
+  width: min(1440px, calc(100% - 28px));
   height: auto;
   min-height: 100%;
-  padding: 28px 0 40px;
-  display: block;
+  padding: 22px 0 36px;
   overflow: visible;
 }
 
-.privacy-page h1 {
-  margin: 22px 0 14px;
-  font-size: clamp(2rem, 4vw, 2.6rem);
+.privacy-page .brand {
+  color: inherit;
+  text-decoration: none;
+}
+
+.privacy-back {
+  margin-left: auto;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  background: rgba(255, 248, 240, 0.14);
+  color: #fff8f2;
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.privacy-back:hover {
+  background: rgba(255, 248, 240, 0.24);
+}
+
+.privacy-back:focus-visible,
+.privacy-page .brand:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+}
+
+.privacy-card {
+  width: min(900px, 100%);
+  margin: 4px auto 0;
+  color: var(--ink);
+  border: 3px solid transparent;
+  background:
+    radial-gradient(circle at 50% 0%, rgba(226, 75, 90, 0.08), transparent 26%),
+    linear-gradient(180deg, #fffaf4, #fff1e4) padding-box,
+    linear-gradient(145deg, #d23a4a, #e7c36a 46%, #1f8a52) border-box;
+  border-radius: 8px;
+  padding: 28px 32px 24px;
+  box-shadow:
+    0 0 0 7px rgba(255, 250, 244, 0.92),
+    0 22px 40px rgba(70, 8, 18, 0.22);
+}
+
+.privacy-card h1,
+.privacy-card h2 {
+  font-family: "Cormorant Garamond", Georgia, serif;
   font-weight: 600;
-  line-height: 1.15;
+  color: var(--ink);
 }
 
-.privacy-page p {
-  margin: 0 0 0.85em;
-  max-width: 68ch;
-  line-height: 1.55;
+.privacy-card h1 {
+  margin: 0 0 18px;
+  font-size: clamp(36px, 4vw, 48px);
+  line-height: 0.95;
+  letter-spacing: -0.02em;
 }
 
-.privacy-page a {
-  color: var(--cream);
+.privacy-card h2 {
+  margin: 0 0 8px;
+  font-size: 26px;
+  line-height: 1.1;
+}
+
+.privacy-card p {
+  margin: 0;
+  color: #3d2420;
+  line-height: 1.6;
+}
+
+.privacy-card p + p {
+  margin-top: 0.75em;
+}
+
+.privacy-card section + section {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(122, 83, 76, 0.16);
+}
+
+.privacy-card a {
+  color: var(--pine);
   text-decoration: underline;
   text-underline-offset: 0.16em;
+  font-weight: 600;
 }
 
-.privacy-page a:hover {
-  color: var(--gold);
+.privacy-card a:hover {
+  color: var(--pine-soft);
 }
 
-.privacy-page a:focus-visible {
-  color: var(--gold);
-  outline: 2px solid var(--gold);
+.privacy-card a:focus-visible {
+  outline: 2px solid var(--gold-deep);
   outline-offset: 3px;
   border-radius: 2px;
 }
 
 @media (max-width: 980px) {
   .privacy-page .page {
-    width: min(42rem, calc(100% - 24px));
     height: auto;
     min-height: 100dvh;
     overflow: visible;
-    padding: 24px 0 36px;
+  }
+
+  .privacy-page .mast {
+    flex-wrap: nowrap;
+    align-items: center;
   }
 }
 
 @media (max-width: 640px) {
   .privacy-page .page {
     width: calc(100% - 20px);
-    padding: 22px 0 32px;
+    padding: 18px 0 28px;
   }
 
-  .privacy-page h1 {
-    margin: 18px 0 12px;
+  .privacy-card {
+    padding: 22px 18px 20px;
+    box-shadow:
+      0 0 0 5px rgba(255, 250, 244, 0.92),
+      0 16px 28px rgba(70, 8, 18, 0.2);
   }
 
-  .privacy-page p {
-    font-size: 16px;
+  .privacy-card h1 {
+    margin-bottom: 14px;
+    font-size: 34px;
+  }
+
+  .privacy-card h2 {
+    font-size: 24px;
+  }
+
+  .privacy-back {
+    padding: 6px 10px;
+    font-size: 12px;
   }
 }

@@ -59,6 +59,14 @@ def test_privacy_page_and_owner_can_delete_dinner():
     assert "Turnstile operates in the background" in privacy.text
     assert 'href="https://www.cloudflare.com/turnstile-privacy-policy/"' in privacy.text
     assert "Cloudflare's Turnstile Privacy Addendum" in privacy.text
+    assert "Information We Collect" in privacy.text
+    assert "How Your Information Is Used" in privacy.text
+    assert "Guest Privacy" in privacy.text
+    assert "Data Retention and Deletion" in privacy.text
+    assert "Dietary Information" in privacy.text
+    assert "Security and Abuse Prevention" in privacy.text
+    assert "This page is a factual description of the app, not a compliance certification." not in privacy.text
+    assert "xAI Grok API" in privacy.text
     assert other.delete(f"/dinners/{dinner['id']}").status_code == 404
     deleted = owner.delete(f"/dinners/{dinner['id']}")
     assert deleted.status_code == 200

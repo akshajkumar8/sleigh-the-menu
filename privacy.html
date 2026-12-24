@@ -4,19 +4,51 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Privacy · Sleigh the Menu</title>
-    <link rel="stylesheet" href="css/styles.css?v=privacy1" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Outfit:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="css/styles.css?v=privacy2" />
   </head>
   <body class="privacy-page">
-    <main class="page">
-      <h1>Privacy</h1>
-      <p>Sleigh the Menu stores the dinner details you type, guest names and email addresses, guest replies, the menu, and the shopping list so the dinner can continue after you close the page.</p>
-      <p>Live invitations are sent from the Chef Santa AgentMail inbox when AgentMail is configured. Before live invitations are sent, the host must confirm the guest list and verify a host email address. Verification codes expire and can be used once. Replies return to that inbox and are processed by the server. If AgentMail is not configured, live invitations are not sent. Menu planning uses the xAI Grok API. Demonstration mode does not send email and does not call those services.</p>
-      <p>Guest email addresses and dietary notes are private to the host session that created the dinner. They are not shown to other guests. Each invitation is sent separately.</p>
-      <p>The server keeps abuse-prevention counters such as daily dinner and email counts. Those counters do not include message bodies. Dinner records are kept for 30 days unless a different retention period is configured, then removed automatically. You can also delete a dinner with Delete this dinner.</p>
-      <p>Dietary extraction is assistive. It can miss an unusual phrasing, and it is not a substitute for confirming restrictions with guests. Please verify ingredients, packaging, and preparation before cooking or serving.</p>
-      <p>We use Cloudflare Turnstile to help prevent automated abuse and protect the application. Turnstile operates in the background and is subject to <a href="https://www.cloudflare.com/turnstile-privacy-policy/">Cloudflare's Turnstile Privacy Addendum</a>.</p>
-      <p>This page is a factual description of the app, not a compliance certification.</p>
-      <p><a href="/">Back to Sleigh the Menu</a></p>
-    </main>
+    <div class="page">
+      <header class="mast">
+        <a class="brand" href="/">
+          <span class="mark" aria-hidden="true">S</span>
+          <strong>Sleigh the Menu</strong>
+        </a>
+        <a class="privacy-back" href="/">← Back to Dinner</a>
+      </header>
+      <main class="privacy-card">
+        <h1>Privacy</h1>
+        <section>
+          <h2>Information We Collect</h2>
+          <p>Sleigh the Menu stores the dinner details you type, guest names and email addresses, guest replies, the menu, and the shopping list so the dinner can continue after you close the page.</p>
+        </section>
+        <section>
+          <h2>How Your Information Is Used</h2>
+          <p>Live invitations are sent from the Chef Santa AgentMail inbox when AgentMail is configured. Before live invitations are sent, the host must confirm the guest list and verify a host email address. Verification codes expire and can be used once. Replies return to that inbox and are processed by the server. If AgentMail is not configured, live invitations are not sent. Menu planning uses the xAI Grok API. Demonstration mode does not send email and does not call those services.</p>
+        </section>
+        <section>
+          <h2>Guest Privacy</h2>
+          <p>Guest email addresses and dietary notes are private to the host session that created the dinner. They are not shown to other guests. Each invitation is sent separately.</p>
+        </section>
+        <section>
+          <h2>Data Retention and Deletion</h2>
+          <p>Dinner records are kept for 30 days unless a different retention period is configured, then removed automatically. You can also delete a dinner with Delete this dinner.</p>
+        </section>
+        <section>
+          <h2>Dietary Information</h2>
+          <p>Dietary extraction is assistive. It can miss an unusual phrasing, and it is not a substitute for confirming restrictions with guests. Please verify ingredients, packaging, and preparation before cooking or serving.</p>
+        </section>
+        <section>
+          <h2>Security and Abuse Prevention</h2>
+          <p>The server keeps abuse-prevention counters such as daily dinner and email counts. Those counters do not include message bodies.</p>
+          <p>We use Cloudflare Turnstile to help prevent automated abuse and protect the application. Turnstile operates in the background and is subject to <a href="https://www.cloudflare.com/turnstile-privacy-policy/">Cloudflare's Turnstile Privacy Addendum</a>.</p>
+        </section>
+      </main>
+    </div>
   </body>
 </html>

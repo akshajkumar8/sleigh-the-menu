@@ -1,6 +1,6 @@
 # Sleigh the Menu
 
-Sleigh the Menu is a Christmas dinner planner. The host talks with Chef Santa, guests reply by email, and a small team of agents turns those replies into a menu, recipes, and a grocery cart.
+Sleigh the Menu is a multi-agent application that plans Christmas dinner from a single conversation. Powered by Grok and AgentMail, four AI agents coordinate guest invitations, interpret dietary preferences, generate personalized recipes, and assemble a grocery list within the host's budget. Originally built at the 1Password x Grok Bot Sant's Agentathon in San Francisco.
 
 ## Problem
 
@@ -126,13 +126,15 @@ Dietary extraction is assistive. It can miss an unusual phrasing, and it is not 
 
 Cart prices are estimates from search results or demonstration fixtures. Some required items may have no price. Retailer links open search pages unless a verified product page is available. The app does not buy groceries or place orders.
 
-## Contributors and acknowledgments
+## Contributors
 
-Contributors: Akshaj Kumar and Datt Patel.
+Originally developed by [Akshaj Kumar](https://github.com/akshajkumar8) and [Datt Patel](https://github.com/dattpatel99) at the 1Password × Grok Bot Santa's Agentathon in San Francisco in December 2026.
 
-Sleigh the Menu was originally developed by Akshaj Kumar and Datt Patel at the 1Password × Grok Santa's Agenthon in San Francisco in December 2026. The original prototype used 1Password for credential management. Following the hackathon, Akshaj Kumar continued development of the application, including the AgentMail integration, guest response processing, recipe generation, grocery planning, and production-readiness improvements.
+Following the hackathon, Akshaj continued development of Sleigh the Menu, adding AgentMail integration, automated guest response processing, dietary preference extraction, personalized recipes, and budget-aware grocery planning.
 
-Original hackathon repository: [dattpatel99/hackathon-santa](https://github.com/dattpatel99/hackathon-santa).
+The original prototype used 1Password for credential management.
+
+[Original hackathon repository](https://github.com/dattpatel99/hackathon-santa)
 
 ## License
 

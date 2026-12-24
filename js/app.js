@@ -147,6 +147,7 @@
     }
     if (err.scope === "shopping") {
       showSessionProblem(err.message || "Grocery pricing needs another try. Your menu is still here.", false, "shopping");
+      setWorking(Boolean(state && state.running && !(state.current_error && state.current_error.scope === "shopping")));
       return;
     }
     showSessionProblem(err.message || "The kitchen hit a problem. Your dinner is still here.", false, "reload");
@@ -418,14 +419,17 @@
     var workflow = (dinnerState && dinnerState.workflow) || "";
     var menuReady = dinnerState && dinnerState.menu && !dinnerState.menu.is_empty;
     cartEmpty.hidden = items.length > 0;
+    var shoppingError = dinnerState && dinnerState.current_error && dinnerState.current_error.scope === "shopping";
+    var pricing = Boolean(dinnerState && dinnerState.running && workflow === "finding_groceries" && !shoppingError);
     cartEmpty.textContent = menuReady
-      ? (workflow === "finding_groceries" ? "Shopper is pricing the grocery list." : "The cart is waiting for grocery prices.")
+      ? (shoppingError
+          ? "Grocery prices need another try. The ingredient list is still here."
+          : (pricing ? "Shopper is pricing the grocery list." : "The cart is waiting for grocery prices."))
       : "The cart is waiting for the menu. Shopper will add ingredients here.";
     cartTotal.hidden = items.length === 0;
     if (cartExpand) cartExpand.hidden = items.length === 0;
     var retry = document.getElementById("cart-retry");
-    var shoppingError = dinnerState && dinnerState.current_error && dinnerState.current_error.scope === "shopping";
-    if (retry) retry.hidden = !(menuReady && (items.length === 0 || shoppingError) && workflow !== "finding_groceries");
+    if (retry) retry.hidden = !(menuReady && (items.length === 0 || shoppingError) && !pricing);
     items.forEach(function (item) {
       var row = document.createElement("li");
       row.className = "cart-item";
@@ -738,7 +742,7 @@
     renderConfirm(state);
     showMode(state.mode);
     setStatus(state.status);
-    setWorking(Boolean(state.running));
+    setWorking(Boolean(state.running) && !(state.current_error && state.current_error.scope === "shopping"));
     applyCurrentError(state);
     settleThread(managerThread);
     settleThread(crewThread);
@@ -838,7 +842,8 @@
       reloadDinner();
     });
     listen("run.state", function (data) {
-      setWorking(Boolean(data.running));
+      var shoppingError = dinnerState && dinnerState.current_error && dinnerState.current_error.scope === "shopping";
+      setWorking(Boolean(data.running) && !shoppingError);
     });
     listen("done", function () {
       liveBubble = null;

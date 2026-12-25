@@ -12,7 +12,7 @@
       href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Outfit:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="css/styles.css?v=20261224v" />
+    <link rel="stylesheet" href="css/styles.css?v=20261224ae" />
   </head>
   <body>
     <div class="page">
@@ -52,7 +52,7 @@
       <nav class="mobile-tabs" id="mobile-tabs" aria-label="Dinner sections">
         <button type="button" data-pane="chat" class="active">Chat</button>
         <button type="button" data-pane="menu">Menu</button>
-        <button type="button" data-pane="hq">HQ</button>
+        <button type="button" data-pane="hq">HQ<span class="hq-badge" id="hq-badge" hidden></span></button>
         <button type="button" data-pane="cart">Cart</button>
       </nav>
 
@@ -66,38 +66,10 @@
             </div>
           </header>
           <ol class="thread" id="manager-thread" aria-live="polite"></ol>
-          <section class="invite-confirm" id="invite-confirm" hidden>
-            <div class="invite-confirm-body" id="invite-confirm-body">
-              <p class="invite-kicker">Invitation confirmation</p>
-              <h3 id="invite-title">Christmas Dinner</h3>
-              <p id="invite-when"></p>
-              <p id="invite-meta"></p>
-              <ul id="invite-guests"></ul>
-              <label class="invite-host" for="invite-host-name">Host name <input id="invite-host-name" type="text" maxlength="80" placeholder="Optional" /></label>
-              <p class="invite-verify-remembered" id="invite-verify-remembered" hidden>
-                Verified as <span id="invite-verified-email"></span>.
-                <button type="button" class="invite-verify-switch" id="invite-verify-switch">Use a different email</button>
-              </p>
-              <div class="invite-verify" id="invite-verify" hidden>
-                <label class="invite-host" for="invite-host-email">Host email <input id="invite-host-email" type="email" maxlength="120" placeholder="you@example.com" aria-describedby="invite-verify-help" /></label>
-                <p class="invite-verify-help" id="invite-verify-help">Verify your email to help prevent spam and unauthorized invitations.</p>
-                <div class="invite-actions">
-                  <button type="button" class="button ghost" id="invite-verify-send">Send verification code</button>
-                </div>
-                <label class="invite-host" for="invite-host-code">Verification code <input id="invite-host-code" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code" /></label>
-                <div class="invite-actions">
-                  <button type="button" class="button ghost" id="invite-verify-confirm">Verify email</button>
-                </div>
-                <div id="turnstile-box" hidden></div>
-                <p class="invite-verify-status" id="invite-verify-status"></p>
-              </div>
-            </div>
-            <p class="invite-confirm-hint" id="invite-confirm-hint" hidden>Verify your email, then tap Confirm &amp; Send Invitations.</p>
-            <div class="invite-actions invite-confirm-actions">
-              <button type="button" class="button secondary" id="invite-send">Confirm &amp; Send Invitations</button>
-              <button type="button" class="button ghost" id="invite-edit">Edit Details</button>
-            </div>
-          </section>
+          <div class="invite-pending" id="invite-pending" hidden>
+            <p id="invite-pending-text">Invitations awaiting confirmation</p>
+            <button type="button" class="button secondary" id="invite-review">Review</button>
+          </div>
           <form class="composer" id="manager-form">
             <label class="sr-only" for="manager-input">Message Chef Santa</label>
             <textarea id="manager-input" rows="1" placeholder="Guest emails, dinner time, budget..." autocomplete="off"></textarea>
@@ -115,7 +87,7 @@
             <h2 id="menu-title">The menu is blank</h2>
             <p class="menu-when" id="menu-when">Tell Chef Santa who's coming, and your menu will take shape.</p>
             <p class="menu-guests" id="menu-guests">Christmas Dinner · 6:30 PM</p>
-            <p class="menu-hint" id="menu-hint" hidden>Select a dish to view its recipe</p>
+            <p class="menu-hint" id="menu-hint" hidden>Each plated dish includes a recipe.</p>
             <ul class="guest-progress" id="guest-progress" hidden></ul>
             <div class="menu-rule" aria-hidden="true"><span></span></div>
             <ol class="courses" id="courses">
@@ -152,6 +124,18 @@
                 <p>Communicator, Chef, and Shopper.</p>
               </div>
             </header>
+            <section class="guest-status" id="guest-status" hidden>
+              <button type="button" class="guest-status-toggle" id="guest-status-toggle" aria-expanded="true" aria-controls="guest-status-body">
+                <span>Guest Status</span>
+                <span id="guest-status-count">0 of 0 guests responded</span>
+              </button>
+              <div class="guest-status-body" id="guest-status-body">
+                <div class="guest-status-progress" id="guest-status-progress" role="progressbar" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-label="Guest responses">
+                  <span id="guest-status-bar"></span>
+                </div>
+                <ul class="guest-status-list" id="guest-status-list"></ul>
+              </div>
+            </section>
             <ol class="thread" id="crew-thread" aria-live="polite"></ol>
           </section>
 
@@ -211,6 +195,65 @@
       </div>
     </dialog>
 
+    <dialog class="invite-dialog" id="invite-dialog" aria-labelledby="invite-dialog-title">
+      <div class="invite-card">
+        <header class="invite-card-head">
+          <div>
+            <p class="menu-kicker">Invitation review</p>
+            <h2 id="invite-dialog-title">Review Your Invitations</h2>
+          </div>
+          <button type="button" class="icon-button recipe-close" id="invite-close" aria-label="Close invitation review">×</button>
+        </header>
+        <section class="invite-confirm" id="invite-confirm">
+          <div class="invite-confirm-body" id="invite-confirm-body">
+            <h3 id="invite-title">Christmas Dinner</h3>
+            <p id="invite-when"></p>
+            <p id="invite-meta"></p>
+            <p class="invite-section-label">Guest List</p>
+            <ul id="invite-guests"></ul>
+            <div class="invite-edit-panel" id="invite-edit-panel" hidden>
+              <p class="invite-section-label">Edit dinner details</p>
+              <label class="invite-host" for="invite-edit-date">Date <input id="invite-edit-date" type="text" maxlength="80" /></label>
+              <label class="invite-host" for="invite-edit-time">Serving time <input id="invite-edit-time" type="text" maxlength="40" /></label>
+              <label class="invite-host" for="invite-edit-cuisine">Cuisine <input id="invite-edit-cuisine" type="text" maxlength="80" /></label>
+              <label class="invite-host" for="invite-edit-budget">Budget <input id="invite-edit-budget" type="number" min="1" step="1" /></label>
+              <div id="invite-edit-guests"></div>
+              <p class="invite-edit-error" id="invite-edit-error" hidden></p>
+              <div class="invite-actions">
+                <button type="button" class="button secondary" id="invite-edit-save">Save details</button>
+                <button type="button" class="button ghost" id="invite-edit-cancel">Cancel edit</button>
+              </div>
+            </div>
+            <p class="invite-section-label">Host Information</p>
+            <label class="invite-host" for="invite-host-name">Host name <input id="invite-host-name" type="text" maxlength="80" placeholder="Optional" /></label>
+            <p class="invite-verify-remembered" id="invite-verify-remembered" hidden>
+              Verified as <span id="invite-verified-email"></span>.
+              <button type="button" class="invite-verify-switch" id="invite-verify-switch">Use a different email</button>
+            </p>
+            <div class="invite-verify" id="invite-verify" hidden>
+              <label class="invite-host" for="invite-host-email">Host email <input id="invite-host-email" type="email" maxlength="120" placeholder="you@example.com" aria-describedby="invite-verify-help" /></label>
+              <p class="invite-verify-help" id="invite-verify-help">Verify your email to help prevent spam and unauthorized invitations.</p>
+              <div class="invite-actions">
+                <button type="button" class="button ghost" id="invite-verify-send">Send verification code</button>
+              </div>
+              <label class="invite-host" for="invite-host-code">Verification code <input id="invite-host-code" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code" /></label>
+              <div class="invite-actions">
+                <button type="button" class="button ghost" id="invite-verify-confirm">Verify email</button>
+              </div>
+              <div id="turnstile-box" hidden></div>
+              <p class="invite-verify-status" id="invite-verify-status" role="status"></p>
+            </div>
+            <p class="invite-send-error" id="invite-send-error" hidden></p>
+          </div>
+          <p class="invite-confirm-hint" id="invite-confirm-hint" hidden>Verify your email, then tap Confirm &amp; Send Invitations.</p>
+          <div class="invite-actions invite-confirm-actions">
+            <button type="button" class="button ghost" id="invite-edit">Edit details</button>
+            <button type="button" class="button secondary" id="invite-send">Confirm &amp; Send Invitations</button>
+          </div>
+        </section>
+      </div>
+    </dialog>
+
     <dialog class="confirm-dialog" id="confirm-dialog">
       <form method="dialog" class="confirm-card">
         <h2 id="confirm-title">Delete this dinner?</h2>
@@ -223,6 +266,6 @@
     </dialog>
 
     <script src="js/config.js?v=20261224r"></script>
-    <script src="js/app.js?v=20261224ab"></script>
+    <script src="js/app.js?v=20261224af"></script>
   </body>
 </html>

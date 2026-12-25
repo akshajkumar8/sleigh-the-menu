@@ -56,6 +56,7 @@ body::before {
 .page::before {
   content: "";
   position: absolute;
+  pointer-events: none;
   top: 6px;
   left: 0;
   right: 0;
@@ -585,23 +586,36 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
   cursor: pointer;
   border-radius: 12px;
   padding: 8px 10px 10px;
+  min-height: 44px;
   transition: background 0.15s ease, transform 0.15s ease;
 }
 .course-slot.live:hover, .course-slot.live:focus-visible {
-  background: rgba(210, 58, 74, 0.06);
+  background: rgba(20, 107, 69, 0.07);
 }
 .course-slot.live:focus-visible {
-  outline: 2px solid #c9a24a;
+  outline: 2px solid #146b45;
   outline-offset: 2px;
+}
+.course-slot.live:active {
+  background: rgba(20, 107, 69, 0.12);
 }
 .course-slot strong {
   overflow-wrap: anywhere;
 }
-.course-slot .recipe-cue {
+.course-slot span.recipe-view {
   display: inline-block;
-  margin-left: 6px;
-  color: var(--gold-deep);
-  font-size: 14px;
+  margin-top: 4px;
+  color: #0f4d32;
+  font-family: Outfit, "Avenir Next", sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+.course-slot.live:hover .recipe-view,
+.course-slot.live:focus-visible .recipe-view {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .menu-hint {
   margin: 8px 0 0;
@@ -756,29 +770,71 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
   font-size: 13px;
 }
 
-.invite-confirm {
+.invite-pending {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin: 8px 0 0;
-  padding: 12px;
-  border-radius: 16px;
-  background: rgba(255, 248, 240, 0.12);
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 248, 240, 0.14);
   color: #fff8f2;
+}
+.invite-pending[hidden] { display: none; }
+.invite-pending p { margin: 0; font-size: 13px; }
+.invite-pending .button { min-height: 36px; padding: 6px 12px; }
+.invite-dialog {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  max-width: none;
+  max-height: none;
+}
+.invite-dialog::backdrop { background: rgba(30, 8, 12, 0.55); }
+.invite-card {
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(86dvh, 820px);
   display: flex;
   flex-direction: column;
-  flex: 0 1 auto;
-  min-height: 0;
-  max-height: min(62%, 460px);
   overflow: hidden;
+  background: linear-gradient(180deg, #fffaf4, #fff1e4);
+  color: #3d2420;
+  border-radius: 22px;
+  border: 1px solid rgba(210, 58, 74, 0.18);
+  box-shadow: 0 22px 40px rgba(70, 8, 18, 0.28);
 }
-.invite-confirm[hidden] { display: none; }
+.invite-card-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 18px 8px;
+}
+.invite-card-head h2 {
+  margin: 2px 0 0;
+  font-family: "Cormorant Garamond", Georgia, serif;
+  font-size: 30px;
+  font-weight: 600;
+  color: #2a1418;
+}
+.invite-confirm {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding: 0 18px 16px;
+  color: #3d2420;
+}
 .invite-confirm-body {
   min-height: 88px;
   overflow: auto;
   flex: 1 1 auto;
+  padding-right: 4px;
 }
 .invite-confirm-hint {
   flex: 0 0 auto;
   margin: 8px 0 0;
-  color: #ffe3a4;
+  color: #8d5a22;
   font-size: 12px;
   line-height: 1.35;
 }
@@ -786,9 +842,8 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
 .invite-confirm-actions {
   flex: 0 0 auto;
   margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid rgba(255, 236, 214, 0.22);
-  background: rgba(72, 18, 28, 0.28);
+  padding-top: 10px;
+  border-top: 1px solid rgba(141, 90, 34, 0.18);
 }
 .invite-confirm-actions .button {
   white-space: normal;
@@ -797,30 +852,37 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
 #invite-send {
   flex: 1 1 auto;
   min-height: 42px;
+  background: #146b45;
 }
-body.awaiting-confirm .chat-panel .thread { flex: 0 1 120px; max-height: 24%; }
-body.awaiting-confirm .invite-confirm { flex: 1 1 auto; max-height: none; }
-.invite-kicker {
-  margin: 0;
-  letter-spacing: 0.14em;
+.invite-section-label {
+  margin: 12px 0 4px;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  font-size: 10px;
-  color: #ffe3a4;
+  font-size: 11px;
+  color: #8d5a22;
+  font-weight: 600;
 }
 .invite-confirm h3 {
   margin: 4px 0 0;
   font-family: "Cormorant Garamond", Georgia, serif;
   font-size: 26px;
   font-weight: 500;
+  color: #2a1418;
 }
-.invite-confirm p, .invite-confirm li { margin: 4px 0; font-size: 13px; }
+.invite-confirm p, .invite-confirm li { margin: 4px 0; font-size: 14px; color: #3d2420; }
 .invite-confirm ul { list-style: none; padding: 0; margin: 8px 0; }
-.invite-host { display: block; margin: 8px 0; font-size: 12px; }
+.invite-confirm li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.invite-host { display: block; margin: 8px 0; font-size: 13px; color: #3d2420; }
 .invite-host input {
   display: block;
   width: 100%;
   margin-top: 4px;
-  border: 0;
+  border: 1px solid rgba(141, 90, 34, 0.22);
   border-radius: 10px;
   padding: 8px 10px;
   background: #fff8f2;
@@ -828,37 +890,120 @@ body.awaiting-confirm .invite-confirm { flex: 1 1 auto; max-height: none; }
 }
 .invite-actions { display: flex; gap: 8px; margin-top: 8px; }
 .invite-verify { margin-top: 8px; }
-.invite-confirm .invite-verify-help {
+.invite-confirm .invite-verify-help,
+.invite-verify-remembered,
+.invite-verify-status,
+.invite-send-error,
+.invite-edit-error {
   margin: 2px 0 8px;
-  color: var(--cream);
+  color: #7a534c;
   font-size: 12px;
   line-height: 1.4;
 }
-.invite-verify-remembered {
-  margin: 8px 0 0;
-  color: var(--cream);
-  font-size: 12px;
-  line-height: 1.4;
-}
+.invite-send-error, .invite-edit-error { color: #9d2436; }
+.invite-send-error[hidden], .invite-edit-error[hidden], .invite-edit-panel[hidden] { display: none; }
 .invite-verify-switch {
   display: inline;
   margin: 0;
   padding: 0;
   border: 0;
   background: none;
-  color: #ffe3a4;
+  color: #146b45;
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
 }
-.invite-verify-status { min-height: 1.2em; color: #ffe3a4; }
 #turnstile-box { margin: 0; padding: 0; min-height: 0; }
 .invite-confirm .button.ghost {
   background: #fff8f2;
   color: #6d1a3a;
   border: 1px solid #f0c9a0;
-  box-shadow: 0 1px 0 rgba(255, 248, 242, 0.4);
 }
+.guest-status {
+  margin: 10px 0 8px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: rgba(255, 248, 240, 0.1);
+  border: 1px solid rgba(176, 236, 196, 0.22);
+}
+.guest-status[hidden] { display: none; }
+.guest-status-toggle {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: #fff8f2;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 0;
+  text-align: left;
+}
+.guest-status-body { margin-top: 8px; }
+.guest-status.collapsed .guest-status-body { display: none; }
+.guest-status-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 248, 240, 0.18);
+  overflow: hidden;
+}
+.guest-status-progress span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, #e7c36a, #7dcea0);
+}
+.guest-status-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 148px;
+  overflow: auto;
+}
+.guest-status-list li { margin: 0 0 6px; }
+.guest-status-row {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: #fff8f2;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  padding: 4px 0;
+}
+.guest-status-row span:last-child { color: #d9f5e4; }
+.guest-status-detail {
+  margin: 4px 0 8px;
+  padding: 8px;
+  border-radius: 10px;
+  background: rgba(8, 40, 28, 0.28);
+  color: #eefaf2;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.guest-status-detail p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.hq-badge {
+  display: inline-flex;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #e7c36a;
+  color: #3d2420;
+  font-size: 10px;
+  align-items: center;
+  justify-content: center;
+}
+.hq-badge[hidden] { display: none; }
+body.modal-open { overflow: hidden; }
 .menu-budget, .menu-review {
   margin: 10px 0 0;
   color: var(--muted);
@@ -932,27 +1077,27 @@ body.awaiting-confirm .invite-confirm { flex: 1 1 auto; max-height: none; }
   .thread { max-height: none; flex: 1; min-height: 0; padding-bottom: 24px; }
   .menu-card { min-height: 0; overflow: auto; }
   .course-slot.live { animation: none; }
-  .invite-confirm { max-height: min(68%, 520px); }
+  .invite-dialog {
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+  }
+  .invite-card {
+    width: 100%;
+    max-height: min(92dvh, var(--invite-vvh, 92dvh), 100%);
+    margin-top: auto;
+    border-radius: 22px 22px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .invite-dialog[open] {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
   .invite-confirm-actions { flex-direction: column; }
   .invite-confirm-actions .button { width: 100%; }
-  body.awaiting-confirm .chat-panel .panel-head { padding-bottom: 8px; }
-  body.awaiting-confirm .chat-panel .panel-head p { display: none; }
-  body.awaiting-confirm .chat-panel .thread { flex: 0 1 72px; max-height: 16%; }
-  body.awaiting-confirm .invite-confirm { flex: 1 1 auto; max-height: none; }
-  body.awaiting-confirm .invite-confirm-body { min-height: 108px; }
-}
-
-@media (max-width: 980px) and (max-height: 740px) {
-  body.awaiting-confirm .page { padding-top: 12px; gap: 8px; }
-  body.awaiting-confirm .mode-banner { display: none; }
-  body.awaiting-confirm .mast { min-height: 0; gap: 8px; }
-  body.awaiting-confirm .mobile-tabs button { min-height: 36px; padding: 6px 8px; }
-  body.awaiting-confirm .chat-panel { padding: 10px 12px; }
-  body.awaiting-confirm .invite-confirm { margin-top: 6px; padding: 8px; }
-  body.awaiting-confirm .invite-confirm h3 { font-size: 22px; }
-  body.awaiting-confirm .invite-confirm-actions { flex-direction: row; margin-top: 8px; }
-  body.awaiting-confirm .invite-confirm-actions .button { width: auto; }
-  body.awaiting-confirm .composer { margin-top: 8px; }
+  .guest-status-list { max-height: 120px; }
 }
 
 .recipe-dialog, .cart-dialog {

@@ -31,6 +31,7 @@
   var confirmDialog = document.getElementById("confirm-dialog");
   var recipeDialog = document.getElementById("recipe-dialog");
   var cartDialog = document.getElementById("cart-dialog");
+  var inviteDialog = document.getElementById("invite-dialog");
   var cartExpand = document.getElementById("cart-expand");
 
   var dinnerId = null;
@@ -50,6 +51,12 @@
   var lastFocus = null;
   var bannerMode = "session";
   var retryingShopping = false;
+  var inviteSending = false;
+  var inviteOpenedFor = "";
+  var guestStatusCollapsed = false;
+  var expandedGuestId = "";
+  var recipeMenuScroll = 0;
+  var recipePageScroll = 0;
 
   function money(value) {
     if (value == null || value === "") return "Pricing unavailable";
@@ -284,12 +291,31 @@
   }
 
   function guestStatusLabel(guest) {
-    if (guest.status === "needs_clarification") return "Clarification requested";
-    if (guest.attendance === "declined" || guest.status === "declined") return "Unable to attend";
-    if (guest.status === "replied" || guest.attendance === "attending") return "Attending";
-    if (guest.status === "invited" || guest.status === "awaiting_reply" || guest.status === "pending") return "Awaiting reply";
-    if (guest.attendance === "maybe") return "Awaiting reply";
+    if (guest && guest.label) return guest.label;
+    if (!guest) return "Awaiting reply";
+    if (guest.status === "needs_clarification") return "Awaiting clarification";
+    if (guest.attendance === "declined" || guest.status === "declined") return "Declined";
+    if (guest.attendance === "attending" && guest.status === "replied") return "Attending";
+    if (guest.status === "replied") return "Reply received";
+    if (guest.status === "invited" || guest.status === "awaiting_reply") return "Awaiting reply";
+    if (guest.status === "failed") return "Invitation failed";
+    if (guest.status === "pending" || guest.status === "draft") return "Awaiting host confirmation";
     return "Awaiting reply";
+  }
+
+  function recipeReady(course) {
+    var recipes = (dinnerState && dinnerState.recipes) || {};
+    var recipe = recipes[course];
+    if (!recipe) return false;
+    return Boolean((recipe.ingredients || []).length && (recipe.steps || []).length);
+  }
+
+  function inviteDismissKey() {
+    return "sleigh.inviteDismissed." + (dinnerId || "");
+  }
+
+  function inviteRevisionKey(state) {
+    return String((state && state.id) || dinnerId || "") + ":" + String((state && state.revision) || "");
   }
 
   function coursePlaceholder(state) {
@@ -387,27 +413,20 @@
       if (!slot) return;
       var note = slot.querySelector("em");
       var cue = slot.querySelector(".recipe-cue");
+      var view = slot.querySelector(".recipe-view");
       if (!course.dish) {
         slot.className = "course-slot waiting";
         slot.removeAttribute("tabindex");
         slot.removeAttribute("role");
+        slot.removeAttribute("aria-label");
         slot.querySelector("strong").textContent = placeholder;
         if (note) note.remove();
         if (cue) cue.remove();
+        if (view) view.remove();
         return;
       }
-      slot.className = "course-slot live";
-      slot.tabIndex = 0;
-      slot.setAttribute("role", "button");
-      slot.setAttribute("aria-label", "View recipe for " + course.dish);
       slot.querySelector("strong").textContent = course.dish;
-      if (!cue) {
-        cue = document.createElement("span");
-        cue.className = "recipe-cue";
-        cue.setAttribute("aria-hidden", "true");
-        cue.textContent = "›";
-        slot.querySelector("strong").appendChild(cue);
-      }
+      if (cue) cue.remove();
       if (!note) {
         note = document.createElement("em");
         slot.appendChild(note);
@@ -418,6 +437,24 @@
       var costLabel = courseCostLabel(course);
       if (costLabel) bits.push(costLabel);
       note.textContent = bits.join(" · ");
+      if (recipeReady(course.course)) {
+        slot.className = "course-slot live";
+        slot.tabIndex = 0;
+        slot.setAttribute("role", "button");
+        slot.setAttribute("aria-label", "View recipe for " + course.dish);
+        if (!view) {
+          view = document.createElement("span");
+          view.className = "recipe-view";
+          view.textContent = "View recipe →";
+          slot.appendChild(view);
+        }
+      } else {
+        slot.className = "course-slot";
+        slot.removeAttribute("tabindex");
+        slot.removeAttribute("role");
+        slot.removeAttribute("aria-label");
+        if (view) view.remove();
+      }
     });
     renderGuests((dinnerState && dinnerState.guests) || window.__sleighGuests || []);
     renderConfirm(dinnerState);
@@ -639,7 +676,10 @@
   }
 
   function openRecipe(course) {
-    if (!dinnerId) return;
+    if (!dinnerId || !recipeReady(course)) return;
+    var menuCard = document.getElementById("menu-card");
+    recipeMenuScroll = menuCard ? menuCard.scrollTop : 0;
+    recipePageScroll = window.scrollY || 0;
     var local = dinnerState && dinnerState.recipes && dinnerState.recipes[course];
     var show = function (recipe) {
       lastFocus = document.activeElement;
@@ -714,6 +754,9 @@
 
   function closeRecipe() {
     if (recipeDialog.open) recipeDialog.close();
+    var menuCard = document.getElementById("menu-card");
+    if (menuCard) menuCard.scrollTop = recipeMenuScroll;
+    window.scrollTo(0, recipePageScroll);
     if (lastFocus && lastFocus.focus) lastFocus.focus();
   }
 
@@ -729,16 +772,101 @@
     if (lastFocus && lastFocus.focus) lastFocus.focus();
   }
 
+  function allergyText(allergy) {
+    if (!allergy) return "";
+    if (typeof allergy === "string") return allergy;
+    var name = allergy.ingredient || allergy.name || "";
+    if (allergy.severity && allergy.severity !== "unspecified") return name + " (" + allergy.severity + ")";
+    return name;
+  }
+
+  function detailLine(label, value) {
+    if (!value || (Array.isArray(value) && !value.length)) return null;
+    var text = Array.isArray(value) ? value.filter(Boolean).join(", ") : String(value);
+    if (!text) return null;
+    var line = document.createElement("p");
+    line.textContent = label + ": " + text;
+    return line;
+  }
+
+  function renderGuestTracker(state) {
+    var box = document.getElementById("guest-status");
+    var list = document.getElementById("guest-status-list");
+    var count = document.getElementById("guest-status-count");
+    var bar = document.getElementById("guest-status-bar");
+    var progress = document.getElementById("guest-status-progress");
+    var badge = document.getElementById("hq-badge");
+    var tracker = (state && state.guest_tracker) || { guests: [], total: 0, responded: 0, awaiting: 0 };
+    var guests = tracker.guests || [];
+    if (!box || !list) return;
+    box.hidden = !guests.length;
+    box.classList.toggle("collapsed", guestStatusCollapsed);
+    var toggle = document.getElementById("guest-status-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", guestStatusCollapsed ? "false" : "true");
+    if (count) count.textContent = tracker.responded + " of " + tracker.total + " guests responded";
+    if (progress) {
+      progress.setAttribute("aria-valuemax", String(tracker.total || 0));
+      progress.setAttribute("aria-valuenow", String(tracker.responded || 0));
+    }
+    if (bar) bar.style.width = tracker.total ? Math.round((tracker.responded / tracker.total) * 100) + "%" : "0%";
+    list.innerHTML = "";
+    guests.forEach(function (guest) {
+      var item = document.createElement("li");
+      var row = document.createElement("button");
+      row.type = "button";
+      row.className = "guest-status-row";
+      row.setAttribute("aria-expanded", expandedGuestId === guest.id ? "true" : "false");
+      var name = document.createElement("span");
+      name.textContent = guest.name || "Guest";
+      var status = document.createElement("span");
+      status.textContent = guest.label || guestStatusLabel(guest);
+      row.append(name, status);
+      row.addEventListener("click", function () {
+        expandedGuestId = expandedGuestId === guest.id ? "" : guest.id;
+        renderGuestTracker(dinnerState);
+      });
+      item.appendChild(row);
+      if (expandedGuestId === guest.id) {
+        var detail = document.createElement("div");
+        detail.className = "guest-status-detail";
+        [
+          detailLine("Name", guest.name),
+          detailLine("Email", guest.email),
+          detailLine("Attendance", guest.attendance === "attending" ? "Attending" : guest.attendance === "declined" ? "Declined" : "Not confirmed"),
+          detailLine("Dietary preference", guest.diet && guest.diet !== "unknown" && guest.diet !== "none" ? String(guest.diet).replace("_", "-") : ""),
+          detailLine("Dietary restrictions", guest.dietary_restrictions),
+          detailLine("Allergies", (guest.allergies || []).map(allergyText)),
+          detailLine("Intolerances", guest.intolerances),
+          detailLine("Foods to avoid", [].concat(guest.disliked_foods || [], guest.disliked_ingredients || [])),
+          detailLine("Enjoyment preferences", [].concat(guest.preferred_foods || [], guest.preferred_cuisines || [])),
+          detailLine("Notes", guest.additional_notes),
+        ].forEach(function (line) {
+          if (line) detail.appendChild(line);
+        });
+        item.appendChild(detail);
+      }
+      list.appendChild(item);
+    });
+    if (badge) {
+      var pending = tracker.awaiting || 0;
+      badge.hidden = !pending;
+      badge.textContent = pending ? String(pending) : "";
+    }
+  }
+
   function renderGuests(guests) {
     var list = document.getElementById("guest-progress");
     if (!list) return;
     list.innerHTML = "";
-    list.hidden = !guests.length;
-    guests.forEach(function (guest) {
+    var trackerGuests = ((dinnerState && dinnerState.guest_tracker) || {}).guests || [];
+    var rows = trackerGuests.length ? trackerGuests : guests;
+    list.hidden = !rows.length;
+    rows.forEach(function (guest) {
       var item = document.createElement("li");
       item.textContent = guest.name + " · " + guestStatusLabel(guest);
       list.appendChild(item);
     });
+    renderGuestTracker(dinnerState);
   }
 
   function showMode(mode) {
@@ -760,31 +888,106 @@
     }
   }
 
+  function fillInviteEdit(payload) {
+    var date = document.getElementById("invite-edit-date");
+    var time = document.getElementById("invite-edit-time");
+    var cuisine = document.getElementById("invite-edit-cuisine");
+    var budget = document.getElementById("invite-edit-budget");
+    var guestsBox = document.getElementById("invite-edit-guests");
+    if (date && !date.dataset.dirty) date.value = payload.event_date || "";
+    if (time && !time.dataset.dirty) time.value = payload.serve_time || "";
+    if (cuisine && !cuisine.dataset.dirty) cuisine.value = payload.cuisine || "";
+    if (budget && !budget.dataset.dirty) budget.value = payload.budget != null ? String(payload.budget) : "";
+    if (!guestsBox || guestsBox.dataset.dirty) return;
+    guestsBox.innerHTML = "";
+    (payload.guests || []).forEach(function (guest, index) {
+      var wrap = document.createElement("div");
+      wrap.className = "invite-edit-guest";
+      wrap.innerHTML = "";
+      var nameLabel = document.createElement("label");
+      nameLabel.className = "invite-host";
+      nameLabel.textContent = "Guest name";
+      var nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.maxLength = 80;
+      nameInput.value = guest.name || "";
+      nameInput.dataset.guestName = String(index);
+      nameLabel.appendChild(nameInput);
+      var emailLabel = document.createElement("label");
+      emailLabel.className = "invite-host";
+      emailLabel.textContent = "Guest email";
+      var emailInput = document.createElement("input");
+      emailInput.type = "email";
+      emailInput.maxLength = 120;
+      emailInput.value = guest.email || "";
+      emailInput.dataset.guestEmail = String(index);
+      emailLabel.appendChild(emailInput);
+      wrap.append(nameLabel, emailLabel);
+      guestsBox.appendChild(wrap);
+    });
+  }
+
+  function setModalOpen(open) {
+    document.body.classList.toggle("modal-open", Boolean(open));
+  }
+
+  function syncInviteViewport() {
+    if (!inviteDialog || !window.visualViewport) return;
+    inviteDialog.style.setProperty("--invite-vvh", Math.round(window.visualViewport.height) + "px");
+  }
+
+  function openInviteModal() {
+    if (!inviteDialog || inviteDialog.open) return;
+    lastFocus = document.activeElement;
+    inviteDialog.showModal();
+    setModalOpen(true);
+    syncInviteViewport();
+    var close = document.getElementById("invite-close");
+    if (close) close.focus();
+  }
+
+  function closeInviteModal(dismissed) {
+    if (inviteDialog && inviteDialog.open) inviteDialog.close();
+    setModalOpen(Boolean(recipeDialog.open || cartDialog.open || (confirmDialog && confirmDialog.open)));
+    var pending = document.getElementById("invite-pending");
+    if (dismissed && dinnerState && dinnerState.confirmation) {
+      window.sessionStorage.setItem(inviteDismissKey(), inviteRevisionKey(dinnerState));
+    }
+    if (pending && dinnerState && dinnerState.confirmation) pending.hidden = false;
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+
   function renderConfirm(state) {
-    var box = document.getElementById("invite-confirm");
-    if (!box) return;
     var payload = state && state.confirmation;
-    box.hidden = !payload;
+    var pending = document.getElementById("invite-pending");
+    var pendingText = document.getElementById("invite-pending-text");
     document.body.classList.toggle("awaiting-confirm", Boolean(payload));
     if (!payload) {
-      box.dataset.shown = "";
+      if (pending) pending.hidden = true;
+      if (inviteDialog && inviteDialog.open) closeInviteModal(false);
+      window.sessionStorage.removeItem(inviteDismissKey());
+      inviteOpenedFor = "";
       return;
     }
     document.getElementById("invite-title").textContent = titleCaseDinner(payload.title || "Christmas Dinner");
-    document.getElementById("invite-when").textContent = [payload.event_date, payload.serve_time].filter(Boolean).join(" at ");
+    document.getElementById("invite-when").textContent = [payload.event_date, payload.serve_time].filter(Boolean).join(" · ");
     var meta = [];
-    if (payload.host_name) meta.push("Host: " + payload.host_name);
-    if (payload.diner_count) meta.push("Total diners: " + payload.diner_count);
-    if (payload.budget != null) meta.push("Budget: $" + Number(payload.budget).toFixed(0));
-    if (payload.cuisine) meta.push("Cuisine: " + payload.cuisine);
+    if (payload.cuisine) meta.push(payload.cuisine);
+    if (payload.diner_count) meta.push(payload.diner_count + (payload.diner_count === 1 ? " diner" : " diners"));
+    if (payload.budget != null) meta.push("$" + Number(payload.budget).toFixed(0) + " budget");
     document.getElementById("invite-meta").textContent = meta.join(" · ");
     var list = document.getElementById("invite-guests");
     list.innerHTML = "";
     (payload.guests || []).forEach(function (guest) {
       var item = document.createElement("li");
-      item.textContent = (guest.name || "Guest") + " · " + guest.email;
+      var name = document.createElement("span");
+      name.textContent = guest.name || "Guest";
+      var email = document.createElement("span");
+      email.textContent = guest.email;
+      item.append(name, email);
       list.appendChild(item);
     });
+    fillInviteEdit(payload);
     var hostField = document.getElementById("invite-host-name");
     if (hostField && payload.host_name && !hostField.value) hostField.value = payload.host_name;
     var verify = state && state.host_verification;
@@ -803,12 +1006,19 @@
       var emailField = document.getElementById("invite-host-email");
       if (emailField && !emailField.value) emailField.value = verify.email;
     }
-    document.getElementById("invite-send").disabled = needsVerify;
+    var sendButtonEl = document.getElementById("invite-send");
+    if (sendButtonEl) sendButtonEl.disabled = needsVerify || inviteSending;
     var hint = document.getElementById("invite-confirm-hint");
     if (hint) hint.hidden = !needsVerify;
-    var body = document.getElementById("invite-confirm-body");
-    if (body && box.dataset.shown !== "1") body.scrollTop = 0;
-    box.dataset.shown = "1";
+    var guestCount = (payload.guests || []).length;
+    if (pendingText) pendingText.textContent = guestCount + (guestCount === 1 ? " invitation" : " invitations") + " awaiting confirmation";
+    var dismissed = window.sessionStorage.getItem(inviteDismissKey()) === inviteRevisionKey(state);
+    if (pending) pending.hidden = !dismissed || Boolean(inviteDialog && inviteDialog.open);
+    var revisionKey = inviteRevisionKey(state);
+    if (!dismissed && inviteOpenedFor !== revisionKey) {
+      inviteOpenedFor = revisionKey;
+      openInviteModal();
+    }
   }
 
   function applyState(state) {
@@ -825,6 +1035,7 @@
     window.__sleighGuests = state.guests || [];
     renderMenu(state.menu);
     renderGuests(state.guests || []);
+    renderGuestTracker(state);
     renderCart(state.cart);
     renderConfirm(state);
     showMode(state.mode);
@@ -901,7 +1112,20 @@
     });
     listen("menu.updated", function (menu) {
       if (dinnerState) dinnerState.menu = menu;
-      renderMenu(menu);
+      if (!dinnerId) {
+        renderMenu(menu);
+        return;
+      }
+      request("/dinners/" + dinnerId).then(function (state) {
+        if (!dinnerState || dinnerState.id !== state.id) return;
+        dinnerState.recipes = state.recipes;
+        dinnerState.guest_tracker = state.guest_tracker;
+        dinnerState.guests = state.guests;
+        dinnerState.menu = state.menu;
+        renderMenu(state.menu);
+      }).catch(function () {
+        renderMenu(menu);
+      });
     });
     listen("cart.updated", function (cart) {
       if (dinnerState) dinnerState.cart = cart;
@@ -910,8 +1134,12 @@
     });
     listen("guests.updated", function (data) {
       window.__sleighGuests = data.guests || [];
-      if (dinnerState) dinnerState.guests = data.guests || [];
+      if (dinnerState) {
+        dinnerState.guests = data.guests || [];
+        if (data.guest_tracker) dinnerState.guest_tracker = data.guest_tracker;
+      }
       renderGuests(data.guests || []);
+      renderGuestTracker(dinnerState);
       if (dinnerState && dinnerState.menu) renderMenu(dinnerState.menu);
     });
     listen("status.updated", function (data) {
@@ -1295,6 +1523,7 @@
       closeMenu();
       closeRecipe();
       closeCart();
+      if (inviteDialog && inviteDialog.open) closeInviteModal(true);
     }
   });
 
@@ -1451,10 +1680,34 @@
     }).catch(function () {});
   });
 
+  document.getElementById("invite-close").addEventListener("click", function () {
+    closeInviteModal(true);
+  });
+  document.getElementById("invite-review").addEventListener("click", function () {
+    window.sessionStorage.removeItem(inviteDismissKey());
+    inviteOpenedFor = inviteRevisionKey(dinnerState);
+    openInviteModal();
+    var pending = document.getElementById("invite-pending");
+    if (pending) pending.hidden = true;
+  });
+  document.getElementById("guest-status-toggle").addEventListener("click", function () {
+    guestStatusCollapsed = !guestStatusCollapsed;
+    renderGuestTracker(dinnerState);
+  });
+  if (inviteDialog) {
+    inviteDialog.addEventListener("cancel", function (event) {
+      event.preventDefault();
+      closeInviteModal(true);
+    });
+  }
   document.getElementById("invite-send").addEventListener("click", function () {
+    if (!dinnerId || inviteSending) return;
+    var errorBox = document.getElementById("invite-send-error");
     var hostField = document.getElementById("invite-host-name");
     var hostName = hostField && hostField.value.trim();
+    inviteSending = true;
     document.getElementById("invite-send").disabled = true;
+    if (errorBox) errorBox.hidden = true;
     var readySend = hostName
       ? request("/dinners/" + dinnerId + "/host", {
           method: "POST",
@@ -1462,13 +1715,89 @@
           body: JSON.stringify({ host_name: hostName }),
         })
       : Promise.resolve();
-    readySend.then(function () { sendMessage("yes"); }).catch(function () {
+    readySend.then(function () {
+      return request("/dinners/" + dinnerId + "/confirm?wait=true", { method: "POST" });
+    }).then(function () {
+      return request("/dinners/" + dinnerId);
+    }).then(function (state) {
+      inviteSending = false;
+      applyState(state);
+      if (state.confirmation) {
+        if (errorBox) {
+          errorBox.hidden = false;
+          errorBox.textContent = "The invitations were not submitted. Review the details and try again.";
+        }
+        document.getElementById("invite-send").disabled = false;
+        openInviteModal();
+      }
+    }).catch(function (error) {
+      inviteSending = false;
       document.getElementById("invite-send").disabled = false;
+      if (errorBox) {
+        errorBox.hidden = false;
+        errorBox.textContent = (error && error.message) || "The invitations could not be submitted. Try again.";
+      }
+      openInviteModal();
     });
   });
   document.getElementById("invite-edit").addEventListener("click", function () {
-    managerInput.focus();
-    managerInput.placeholder = "Tell me what to change, then confirm again.";
+    var panel = document.getElementById("invite-edit-panel");
+    if (panel) panel.hidden = false;
+  });
+  document.getElementById("invite-edit-cancel").addEventListener("click", function () {
+    var panel = document.getElementById("invite-edit-panel");
+    var guestsBox = document.getElementById("invite-edit-guests");
+    if (panel) panel.hidden = true;
+    if (guestsBox) guestsBox.dataset.dirty = "";
+    ["invite-edit-date", "invite-edit-time", "invite-edit-cuisine", "invite-edit-budget"].forEach(function (id) {
+      var field = document.getElementById(id);
+      if (field) field.dataset.dirty = "";
+    });
+    if (dinnerState && dinnerState.confirmation) fillInviteEdit(dinnerState.confirmation);
+  });
+  ["invite-edit-date", "invite-edit-time", "invite-edit-cuisine", "invite-edit-budget"].forEach(function (id) {
+    var field = document.getElementById(id);
+    if (!field) return;
+    field.addEventListener("input", function () { field.dataset.dirty = "1"; });
+  });
+  document.getElementById("invite-edit-guests").addEventListener("input", function () {
+    document.getElementById("invite-edit-guests").dataset.dirty = "1";
+  });
+  document.getElementById("invite-edit-save").addEventListener("click", function () {
+    if (!dinnerId) return;
+    var errorBox = document.getElementById("invite-edit-error");
+    var guests = [];
+    document.querySelectorAll("#invite-edit-guests .invite-edit-guest").forEach(function (row) {
+      var name = row.querySelector("[data-guest-name]");
+      var email = row.querySelector("[data-guest-email]");
+      guests.push({ name: name ? name.value.trim() : "", email: email ? email.value.trim() : "" });
+    });
+    var budgetField = document.getElementById("invite-edit-budget");
+    request("/dinners/" + dinnerId + "/invitation-draft", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        host_name: (document.getElementById("invite-host-name").value || "").trim() || null,
+        event_date: (document.getElementById("invite-edit-date").value || "").trim() || null,
+        serve_time: (document.getElementById("invite-edit-time").value || "").trim() || null,
+        cuisine: (document.getElementById("invite-edit-cuisine").value || "").trim() || null,
+        budget: budgetField && budgetField.value ? Number(budgetField.value) : null,
+        guests: guests,
+      }),
+    }).then(function (state) {
+      if (errorBox) errorBox.hidden = true;
+      var panel = document.getElementById("invite-edit-panel");
+      if (panel) panel.hidden = true;
+      var guestsBox = document.getElementById("invite-edit-guests");
+      if (guestsBox) guestsBox.dataset.dirty = "";
+      window.sessionStorage.removeItem(inviteDismissKey());
+      applyState(state);
+    }).catch(function (error) {
+      if (errorBox) {
+        errorBox.hidden = false;
+        errorBox.textContent = (error && error.message) || "Those invitation details could not be saved.";
+      }
+    });
   });
   document.getElementById("cart-refresh-prices").addEventListener("click", function () {
     retryShopping();
@@ -1486,6 +1815,10 @@
     crewPinned = nearBottom(crewThread);
   });
   document.body.setAttribute("data-pane", "chat");
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", syncInviteViewport);
+    window.visualViewport.addEventListener("scroll", syncInviteViewport);
+  }
 
   setReady(false);
   resizeComposer();

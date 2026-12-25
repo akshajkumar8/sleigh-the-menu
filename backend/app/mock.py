@@ -4,7 +4,7 @@ import asyncio
 import re
 from urllib.parse import quote_plus
 
-from . import dinners, workflow
+from . import dinners, hostverify, workflow
 from .recipes import recipe_payload
 from .guests import host_confirmed, parse_guest_entries
 from .settings import settings
@@ -323,25 +323,47 @@ async def run(did: str, user_text: str, drain=None):
         dinners.set_status(did, "Dinner ready")
         return
     email_guests = parse_guest_entries(user_text)
+    if dinners.workflow(did) == "awaiting_confirmation" and dinners.guest_list(did) and not host_confirmed(user_text):
+        workflow.absorb_host_details(did, user_text)
+        dinners.set_status(did, "Waiting for invitation confirmation")
+        await _stream_chat(did, workflow.CONFIRM_REVIEW if email_guests else workflow.CONFIRM_PENDING)
+        return
     if email_guests or (host_confirmed(user_text) and dinners.guest_list(did)):
         workflow.absorb_host_details(did, user_text)
         if not host_confirmed(user_text):
             dinners.set_status(did, "Waiting for invitation confirmation")
-            await _stream_chat(did, "Please review the invitation details below, then confirm when you're ready.")
+            await _stream_chat(did, workflow.CONFIRM_REVIEW)
             dinners.post_hq(did, "communicator", "Guest list is ready. Waiting for the host to confirm before any email is sent.")
+            return
+        if hostverify.required() and dinners.mode(did) == "live" and not hostverify.is_verified(did):
+            dinners.set_status(did, "Waiting for invitation confirmation")
+            await _stream_chat(did, "Verify your email address before I send invitations. I will not email guests until that check is complete.")
             return
         dinners.confirm_invites(did)
         if dinners.guest_list(did) and "replied" in (user_text or "").lower() or dinners.workflow(did) == "preparing_menu":
             guests = [guest["name"] for guest in dinners.guest_list(did)]
         elif __import__("app.agentmail", fromlist=["mock_mode"]).mock_mode() or __import__("app.mailbox", fromlist=["using_agentmail"]).using_agentmail():
             from . import mailbox
+            sent, failed = [], []
             for guest in dinners.guest_list(did):
                 if guest["status"] not in ("invited", "replied"):
-                    await mailbox.send_invitation(did, guest, mailbox.host_name(did))
-            dinners.set_workflow(did, "awaiting_replies")
-            dinners.set_status(did, "Waiting for guest replies")
-            await _stream_chat(did, "I've submitted the invitations. I'll watch for replies.")
-            dinners.post_hq(did, "communicator", "Invitations submitted. Watching for replies.")
+                    result = await mailbox.send_invitation(did, guest, mailbox.host_name(did))
+                    if result.get("status") == "submitted":
+                        sent.append(guest["name"] or "your guest")
+                    else:
+                        failed.append(guest["name"] or "your guest")
+            if sent:
+                dinners.set_workflow(did, "awaiting_replies")
+                dinners.set_status(did, "Waiting for guest replies")
+                dinners.post_hq(did, "communicator", "Invitations submitted. Watching for replies.")
+            if sent and not failed:
+                await _stream_chat(did, "I've submitted the invitations. I'll watch for replies.")
+            elif sent and failed:
+                await _stream_chat(did, "Some invitations were submitted. I could not submit the rest.")
+            else:
+                dinners.set_workflow(did, "awaiting_confirmation")
+                dinners.set_status(did, "Waiting for invitation confirmation")
+                await _stream_chat(did, "I could not submit the invitations. Nothing was marked as sent.")
             return
         else:
             guests = [guest["name"] for guest in dinners.guest_list(did)]

@@ -48,6 +48,22 @@ def test_unknown_dinner_returns_not_found():
     assert client.get("/dinners/nope/events").status_code == 404
 
 
+def test_home_page_has_invitation_confirmation_controls():
+    home = client.get("/")
+    assert home.status_code == 200
+    assert 'id="invite-confirm"' in home.text
+    assert 'id="invite-send"' in home.text
+    assert "Confirm &amp; Send Invitations" in home.text
+    assert 'id="invite-confirm-body"' in home.text
+    script = client.get("/js/app.js")
+    assert script.status_code == 200
+    assert "This network has reached today's live dinner limit." in script.text
+    assert "This browser has reached today's live dinner limit." in script.text
+    assert "Live planning is turned off. Demonstration mode is still available." in script.text
+    assert "This request was blocked. Reload the page and try again." in script.text
+    assert "The kitchen had a server error." in script.text
+
+
 def test_privacy_page_and_owner_can_delete_dinner():
     owner, other = TestClient(app), TestClient(app)
     dinner = owner.post("/dinners", json={"mode": "demo"}).json()

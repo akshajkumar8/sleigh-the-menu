@@ -212,18 +212,18 @@ Copy `backend/.env.example` to `backend/.env` for local development. Never commi
 | Variable | Configured limit |
 | --- | --- |
 | `MAX_GUESTS_PER_DINNER` | 25 |
-| `MAX_LIVE_DINNERS_PER_HOST_PER_DAY` | 3 |
-| `MAX_LIVE_DINNERS_PER_IP_PER_DAY` | 8 |
+| `MAX_LIVE_DINNERS_PER_HOST_PER_DAY` | 15 |
+| `MAX_LIVE_DINNERS_PER_IP_PER_DAY` | 50 |
 | `MAX_MESSAGES_PER_DINNER` | 50 |
 | `MAX_CLARIFICATIONS_PER_GUEST` | 1 |
-| `MAX_GLOBAL_EMAILS_PER_DAY` | 90 |
+| `MAX_GLOBAL_EMAILS_PER_DAY` | 200 |
 | `MAX_MODEL_CALLS_PER_DINNER` | 40 |
-| `MAX_GLOBAL_MODEL_CALLS_PER_DAY` | 400 |
+| `MAX_GLOBAL_MODEL_CALLS_PER_DAY` | 1000 |
 | `MAX_VERIFICATION_ATTEMPTS_PER_HOUR` | 8 |
 | `MAX_VERIFICATION_EMAILS_PER_HOUR` | 4 |
 | `MAX_RECIPIENT_INVITES_PER_DAY` | 3 |
 
-Verification and clarification emails count toward the global email allowance. Additional public deployment safeguards may further restrict usage.
+Host and IP live-dinner limits are independent. Switching modes, refreshing, restoring an existing dinner, and failed creation attempts do not consume a live-dinner quota. Verification and clarification emails count toward the global email allowance. Railway environment variables override these defaults.
 
 </details>
 

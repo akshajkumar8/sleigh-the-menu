@@ -146,24 +146,32 @@ def public_config():
 @app.post("/dinners", status_code=201)
 async def create_dinner(request: Request, response: Response, body: NewDinner | None = None):
     body = body or NewDinner()
-    mode = "demo" if body.mode == "demo" or settings.demo_only else "live"
-    if mode == "live" and not settings.live_mode_enabled:
+    requested = "demo" if body.mode == "demo" else "live"
+    if requested == "live" and (settings.demo_only or not settings.live_mode_enabled):
         raise HTTPException(503, "Live planning is turned off. Demonstration mode is still available.")
+    mode = requested
     owner = _ensure_session(request, response)
     ip = access.client_ip(request)
+    ip_cap = settings.max_live_dinners_per_ip_per_day if settings.public_deployment else None
+    consumed_live = False
     if mode == "live":
-        if not limits.consume("host", owner, "live_dinner", settings.daily_live_dinners):
+        blocked = limits.consume_live_dinner(owner, ip, settings.daily_live_dinners, ip_cap)
+        if blocked == "host":
             raise HTTPException(429, "This host has reached today's live dinner limit.")
-        if settings.public_deployment:
-            ip_cap = min(settings.max_live_dinners_per_ip_per_day, settings.daily_live_dinners)
-            if not limits.consume("ip", ip, "live_dinner", ip_cap):
-                raise HTTPException(429, "This network has reached today's live dinner limit.")
-    did = dinners.create(owner, mode)
-    if body.host_name:
-        dinners._x("UPDATE dinners SET host_name=? WHERE id=?", (body.host_name[:80], did))
-    hostverify.sync_remembered(request, did)
-    dinners.log_usage("dinner", did, access.client_ip(request))
-    return _state(did)
+        if blocked == "ip":
+            raise HTTPException(429, "This network has reached today's live dinner limit.")
+        consumed_live = True
+    try:
+        did = dinners.create(owner, mode)
+        if body.host_name:
+            dinners._x("UPDATE dinners SET host_name=? WHERE id=?", (body.host_name[:80], did))
+        hostverify.sync_remembered(request, did)
+        dinners.log_usage("dinner", did, access.client_ip(request))
+        return _state(did)
+    except Exception:
+        if consumed_live:
+            limits.release_live_dinner(owner, ip if ip_cap is not None else None)
+        raise
 
 
 @app.get("/dinners/{did}")

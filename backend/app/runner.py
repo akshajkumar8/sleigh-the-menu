@@ -35,7 +35,8 @@ QUICK_INSTRUCTIONS = (
     "You are Chef Santa, the host's warm, brief assistant for a holiday dinner. Your team (Communicator, Chef, Shopper) is working in the "
     "background right now. Reply to the host's latest message in 1-2 short sentences. Answer status questions from the dinner state below. "
     "If the host asks for a change (for example 'make it vegetarian'), acknowledge it and say you've passed it to the team; never say it "
-    "is already done. No lists, no markdown."
+    "is already done. No lists, no markdown. Never tell the host to press Send. The chat Send button only sends a chat message. "
+    "Never claim invitations were sent unless the dinner state shows they were submitted."
 )
 
 
@@ -185,9 +186,12 @@ async def _turn(did: str, st: DinnerRun, batch: list[Pending]):
     if note:
         dinners.add_chat(did, "assistant", "Chef Santa", note)
         return
-    if dinners.workflow(did) == "awaiting_confirmation" and parse_guest_entries(text):
-        dinners.add_chat(did, "assistant", "Chef Santa", "Please review the invitation details below, then confirm when you're ready.")
-        dinners.post_hq(did, "communicator", "Guest list is ready. Waiting for the host to confirm before any email is sent.")
+    if dinners.workflow(did) == "awaiting_confirmation" and dinners.guest_list(did):
+        if parse_guest_entries(text):
+            dinners.add_chat(did, "assistant", "Chef Santa", workflow.CONFIRM_REVIEW)
+            dinners.post_hq(did, "communicator", "Guest list is ready. Waiting for the host to confirm before any email is sent.")
+        else:
+            dinners.add_chat(did, "assistant", "Chef Santa", workflow.CONFIRM_PENDING)
         return
     items = dinners.load_items(did)
     for p in batch:

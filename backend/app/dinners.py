@@ -567,6 +567,8 @@ def public_status(did: str) -> str:
     lowered = (stored or "").lower()
     if workflow_ == "dinner_ready":
         return "Dinner ready"
+    if workflow_ == "awaiting_confirmation":
+        return WORKFLOW_STATUS["awaiting_confirmation"]
     if any(phrase in lowered for phrase in STALE_STATUS.get(workflow_, ())):
         return WORKFLOW_STATUS.get(workflow_, stored)
     return stored

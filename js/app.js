@@ -43,6 +43,7 @@
   var ready = false;
   var sending = false;
   var bootSeq = 0;
+  var requestedMode = "live";
   var pendingNew = new URLSearchParams(window.location.search).has("new");
   var savedDraft = "";
   var crewPinned = true;
@@ -130,7 +131,11 @@
 
   function readStored(mode) {
     var value = window.localStorage.getItem(storeKey(mode));
-    if (!value && mode === "live") value = window.localStorage.getItem(LEGACY_KEY);
+    if (!value && mode === "live") {
+      var legacy = window.localStorage.getItem(LEGACY_KEY);
+      var demoId = window.localStorage.getItem(DEMO_KEY);
+      if (legacy && legacy !== demoId) value = legacy;
+    }
     return value;
   }
 
@@ -760,7 +765,11 @@
     if (!box) return;
     var payload = state && state.confirmation;
     box.hidden = !payload;
-    if (!payload) return;
+    document.body.classList.toggle("awaiting-confirm", Boolean(payload));
+    if (!payload) {
+      box.dataset.shown = "";
+      return;
+    }
     document.getElementById("invite-title").textContent = titleCaseDinner(payload.title || "Christmas Dinner");
     document.getElementById("invite-when").textContent = [payload.event_date, payload.serve_time].filter(Boolean).join(" at ");
     var meta = [];
@@ -795,6 +804,11 @@
       if (emailField && !emailField.value) emailField.value = verify.email;
     }
     document.getElementById("invite-send").disabled = needsVerify;
+    var hint = document.getElementById("invite-confirm-hint");
+    if (hint) hint.hidden = !needsVerify;
+    var body = document.getElementById("invite-confirm-body");
+    if (body && box.dataset.shown !== "1") body.scrollTop = 0;
+    box.dataset.shown = "1";
   }
 
   function applyState(state) {
@@ -937,6 +951,7 @@
 
   function openDinner(state) {
     dinnerId = state.id;
+    recoverButton.dataset.action = "";
     writeStored(state.mode === "demo" ? "demo" : "live", dinnerId);
     applyState(state);
     connect(state.last_event_id);
@@ -958,10 +973,77 @@
     return request("/dinners/" + id);
   }
 
+  function dinnerStartProblem(error, mode) {
+    var status = error && error.status;
+    var detail = String((error && error.message) || "");
+    var saved = Boolean(managerInput.value.trim() || savedDraft);
+    var suffix = saved ? " Your message has been saved." : "";
+    if (status === 429 && /network/i.test(detail)) {
+      return {
+        status: "Live dinner limit reached",
+        banner: "This network has reached today's live dinner limit. Demonstration mode is still available. Try Live again tomorrow." + suffix,
+        recover: mode === "live" ? "Use demonstration mode" : "Start a new dinner",
+        fallbackDemo: mode === "live",
+      };
+    }
+    if (status === 429 && /host/i.test(detail)) {
+      return {
+        status: "Live dinner limit reached",
+        banner: "This browser has reached today's live dinner limit. Demonstration mode is still available. Try Live again tomorrow." + suffix,
+        recover: mode === "live" ? "Use demonstration mode" : "Start a new dinner",
+        fallbackDemo: mode === "live",
+      };
+    }
+    if (status === 429) {
+      return {
+        status: "Live dinner limit reached",
+        banner: (detail || "Today's live dinner limit has been reached.") + " Demonstration mode is still available." + suffix,
+        recover: mode === "live" ? "Use demonstration mode" : "Start a new dinner",
+        fallbackDemo: mode === "live",
+      };
+    }
+    if (status === 403) {
+      return {
+        status: "Request blocked",
+        banner: "This request was blocked. Reload the page and try again." + suffix,
+        recover: "Reload the page",
+        reload: true,
+      };
+    }
+    if (status === 503) {
+      return {
+        status: "Live planning unavailable",
+        banner: (detail || "Live planning is turned off. Demonstration mode is still available.") + suffix,
+        recover: "Use demonstration mode",
+        fallbackDemo: true,
+      };
+    }
+    if (status === 502 || status === 500 || (status && status >= 500)) {
+      return {
+        status: "Kitchen error",
+        banner: "The kitchen had a server error. Try again in a moment." + suffix,
+        recover: "Try again",
+      };
+    }
+    if (!status) {
+      return {
+        status: "Kitchen unreachable",
+        banner: "The kitchen could not be reached. Check your connection and try again." + suffix,
+        recover: "Try again",
+      };
+    }
+    return {
+      status: "Dinner unavailable",
+      banner: (detail && detail !== "HTTP " + status ? detail : "This dinner session couldn't be loaded.") + suffix,
+      recover: "Start a new dinner",
+    };
+  }
+
   function start(options) {
     options = options || {};
     var seq = ++bootSeq;
     var mode = options.mode || window.localStorage.getItem(MODE_KEY) || publicConfig.default_mode || "live";
+    requestedMode = mode;
     var fresh = Boolean(options.fresh);
     setReady(false);
     setStatus(mode === "demo" ? "Opening the demonstration…" : "Setting the table…");
@@ -982,7 +1064,14 @@
       .then(function (state) {
         if (seq !== bootSeq) return null;
         if (state.mode && state.mode !== mode && !fresh && options.mode) {
-          return createDinner(mode);
+          return createDinner(mode).then(function (created) {
+            if (mode === "live" && created && created.mode === "demo") {
+              var blocked = new Error("Live planning is turned off. Demonstration mode is still available.");
+              blocked.status = 503;
+              throw blocked;
+            }
+            return created;
+          });
         }
         return state;
       })
@@ -1001,10 +1090,18 @@
       .catch(function (error) {
         if (seq !== bootSeq) return;
         setReady(false);
-        setStatus("Kitchen unavailable");
-        recoverButton.textContent = "Start a new dinner";
-        showSessionProblem("Your dinner session couldn't be loaded. Your message has been saved.", Boolean(managerInput.value.trim() || savedDraft), "session");
-        console.warn("dinner init failed", error && error.message);
+        var problem = dinnerStartProblem(error, mode);
+        setStatus(problem.status);
+        recoverButton.textContent = problem.recover;
+        recoverButton.dataset.action = problem.reload
+          ? "reload"
+          : problem.fallbackDemo
+            ? "demo"
+            : problem.recover === "Start a new dinner"
+              ? "new"
+              : "retry";
+        showSessionProblem(problem.banner, Boolean(managerInput.value.trim() || savedDraft), "session");
+        console.warn("dinner init failed", error && error.status, error && error.message);
       });
   }
 
@@ -1105,12 +1202,23 @@
   });
 
   recoverButton.addEventListener("click", function () {
+    if (recoverButton.dataset.action === "reload") {
+      window.location.reload();
+      return;
+    }
+    if (recoverButton.dataset.action === "demo") {
+      start({ mode: "demo", autostartDemo: true });
+      return;
+    }
     if (bannerMode === "reload" && dinnerId) {
-      start({ mode: dinnerMode || "live" });
+      start({ mode: requestedMode || dinnerMode || "live" });
       return;
     }
     var draft = managerInput.value;
-    start({ mode: dinnerMode || "live", fresh: true }).then(function () {
+    start({
+      mode: requestedMode || dinnerMode || "live",
+      fresh: recoverButton.dataset.action !== "retry",
+    }).then(function () {
       if (draft && !managerInput.value) {
         managerInput.value = draft;
         resizeComposer();

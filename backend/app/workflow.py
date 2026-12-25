@@ -17,6 +17,16 @@ from .guests import (
 )
 from .settings import settings
 
+CONFIRM_REVIEW = (
+    "Please review the invitation details below. Invitations are not sent yet. "
+    "Tap Confirm & Send Invitations, or reply yes in this chat."
+)
+CONFIRM_PENDING = (
+    "The invitations have not been sent yet. "
+    "Tap Confirm & Send Invitations below, or reply yes in this chat. "
+    "The chat Send button only sends a message here."
+)
+
 
 def absorb_host_details(did: str, text: str):
     budget = parse_budget(text)

@@ -176,6 +176,13 @@ def get_dinner_state(ctx: dict):
       {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
 def set_status(ctx: dict, text: str):
     did = _did(ctx)
+    if dinners.workflow(did) == "awaiting_confirmation":
+        dinners.set_status(did, "Waiting for invitation confirmation")
+        return {
+            "ok": True,
+            "status": dinners.public_status(did),
+            "note": "Invitations are still waiting for the host to confirm. Do not tell the host to press Send.",
+        }
     dinners.set_status(did, text)
     return {"ok": True, "status": dinners.public_status(did)}
 

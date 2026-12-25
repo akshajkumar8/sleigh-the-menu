@@ -74,12 +74,26 @@ def trust_proxy() -> bool:
     return bool(settings.trust_proxy or settings.public_deployment)
 
 
+def _clean_ip(value: str | None) -> str:
+    text = (value or "").strip().strip("[]")
+    if not text or text.lower() in {"unknown", "null", "undefined"}:
+        return ""
+    if text.count(":") == 1 and text.rsplit(":", 1)[-1].isdigit() and "." in text:
+        text = text.rsplit(":", 1)[0]
+    return text[:64]
+
+
 def client_ip(request: Request) -> str:
     if trust_proxy():
         forwarded = request.headers.get("x-forwarded-for", "")
         if forwarded:
-            return forwarded.split(",")[0].strip()[:64]
-    return (request.client.host if request.client else "unknown")[:64]
+            first = _clean_ip(forwarded.split(",")[0])
+            if first:
+                return first
+        real_ip = _clean_ip(request.headers.get("x-real-ip"))
+        if real_ip:
+            return real_ip
+    return _clean_ip(request.client.host if request.client else "") or "unknown"
 
 
 def allowed_origins() -> set[str]:

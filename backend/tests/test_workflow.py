@@ -115,6 +115,45 @@ def test_live_invite_requires_confirmation(monkeypatch):
         settings.mock_llm = True
 
 
+def test_pending_confirmation_does_not_ask_the_model_or_invent_send(monkeypatch):
+    settings.mock_llm = False
+    called = []
+
+    async def boom(*_args, **_kwargs):
+        called.append(True)
+        raise AssertionError("Chef Santa should not invent confirmation instructions")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr("app.runner.run_events", boom)
+    try:
+        workflow_client = TestClient(app)
+        dinner = workflow_client.post("/dinners", json={"mode": "live"}).json()
+        workflow_client.post(
+            f"/dinners/{dinner['id']}/messages?wait=true",
+            json={"content": "Please invite Sarah at sarah@example.com and Sarah again at sarah@example.com."},
+        )
+        follow = workflow_client.post(
+            f"/dinners/{dinner['id']}/messages?wait=true",
+            json={"content": "Did Datt's check-in go out?"},
+        )
+        assert follow.status_code == 202
+        state = workflow_client.get(f"/dinners/{dinner['id']}").json()
+        chat = " ".join(message["text"] for message in state["chat"])
+        assert called == []
+        assert state["workflow"] == "awaiting_confirmation"
+        assert state["status"] == "Waiting for invitation confirmation"
+        assert state["confirmation"]["guests"] == [{"name": "Sarah", "email": "sarah@example.com"}]
+        assert "Confirm & Send Invitations" in chat
+        assert "press Send" not in chat
+        dinners.set_status(dinner["id"], "Waiting for you to press Send.")
+        assert dinners.public_status(dinner["id"]) == "Waiting for invitation confirmation"
+        from app.tools import set_status
+        result = set_status({"dinner_id": dinner["id"]}, "Waiting for you to press Send.")
+        assert result["status"] == "Waiting for invitation confirmation"
+    finally:
+        settings.mock_llm = True
+
+
 def test_nonvegetarian_peanut_allergy_dinner(monkeypatch):
     monkeypatch.setattr(settings, "agentmail_mock", True)
     monkeypatch.setattr(settings, "mock_llm", True)

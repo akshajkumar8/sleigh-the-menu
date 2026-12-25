@@ -67,6 +67,86 @@ def consume(scope: str, key: str, kind: str, limit: int, window: str | None = No
             raise
 
 
+def _count_locked(scope: str, key: str, kind: str, window: str) -> int:
+    row = _db.execute(
+        "SELECT count FROM rate_counters WHERE scope=? AND key=? AND kind=? AND window=?",
+        (scope, key, kind, window),
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def _increment_locked(scope: str, key: str, kind: str, window: str, used: int) -> None:
+    if used:
+        _db.execute(
+            "UPDATE rate_counters SET count=count+1 WHERE scope=? AND key=? AND kind=? AND window=?",
+            (scope, key, kind, window),
+        )
+    else:
+        _db.execute(
+            "INSERT INTO rate_counters (scope,key,kind,window,count) VALUES (?,?,?,?,1)",
+            (scope, key, kind, window),
+        )
+
+
+def consume_live_dinner(owner: str, ip: str | None, host_limit: int, ip_limit: int | None = None) -> str | None:
+    """Consume host and optional IP live-dinner quotas together.
+
+    Returns None on success, or 'host' / 'ip' when that limit is already reached.
+    Neither counter is incremented unless both checks pass.
+    """
+    window = utc_day()
+    with _lock:
+        _db.execute("BEGIN IMMEDIATE")
+        try:
+            host_used = 0
+            if host_limit >= 0:
+                host_used = _count_locked("host", owner, "live_dinner", window)
+                if host_used >= host_limit:
+                    _db.execute("COMMIT")
+                    return "host"
+            ip_used = 0
+            if ip_limit is not None and ip_limit >= 0 and ip:
+                ip_used = _count_locked("ip", ip, "live_dinner", window)
+                if ip_used >= ip_limit:
+                    _db.execute("COMMIT")
+                    return "ip"
+            if host_limit >= 0:
+                _increment_locked("host", owner, "live_dinner", window, host_used)
+            if ip_limit is not None and ip_limit >= 0 and ip:
+                _increment_locked("ip", ip, "live_dinner", window, ip_used)
+            _db.execute("COMMIT")
+            return None
+        except Exception:
+            _db.execute("ROLLBACK")
+            raise
+
+
+def release_live_dinner(owner: str, ip: str | None = None) -> None:
+    """Undo a live-dinner quota consume when dinner creation fails after the counters moved."""
+    window = utc_day()
+    with _lock:
+        _db.execute("BEGIN IMMEDIATE")
+        try:
+            for scope, key in (("host", owner), ("ip", ip)):
+                if not key:
+                    continue
+                used = _count_locked(scope, key, "live_dinner", window)
+                if used <= 1:
+                    _db.execute(
+                        "DELETE FROM rate_counters WHERE scope=? AND key=? AND kind=? AND window=?",
+                        (scope, key, "live_dinner", window),
+                    )
+                elif used > 1:
+                    _db.execute(
+                        "UPDATE rate_counters SET count=count-1 WHERE scope=? AND key=? AND kind=? AND window=?",
+                        (scope, key, "live_dinner", window),
+                    )
+            _db.execute("COMMIT")
+        except Exception:
+            _db.execute("ROLLBACK")
+            raise
+
+
 def consume_email(kind: str = "email") -> bool:
     if not settings.email_sending_enabled or settings.demo_only:
         return False

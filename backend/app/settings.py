@@ -47,11 +47,11 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     retention_days: int = Field(default=30, validation_alias=AliasChoices("dinner_retention_days", "retention_days"))
     daily_live_dinners: int = Field(
-        default=3,
+        default=15,
         validation_alias=AliasChoices("max_live_dinners_per_host_per_day", "daily_live_dinners"),
     )
     daily_email_sends: int = Field(
-        default=90,
+        default=200,
         validation_alias=AliasChoices("max_global_emails_per_day", "daily_email_sends"),
     )
     max_clarifications: int = Field(
@@ -59,8 +59,8 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("max_clarifications_per_guest", "max_clarifications"),
     )
     max_messages_per_dinner: int = 50
-    max_global_model_calls_per_day: int = 400
-    max_live_dinners_per_ip_per_day: int = 8
+    max_global_model_calls_per_day: int = 1000
+    max_live_dinners_per_ip_per_day: int = 50
     max_verification_attempts_per_hour: int = 8
     max_verification_emails_per_hour: int = 4
     max_recipient_invites_per_day: int = 3

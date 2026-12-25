@@ -17,9 +17,11 @@ Sleigh the Menu brings these tasks together in a single application. The host de
 ## Features
 
 - **Conversational planning** — Specify guests, serving time, cuisine, and budget through a conversation with Chef Santa.
-- **Automated invitations** — Send individual email invitations and collect guest responses through AgentMail.
+- **Automated invitations** — Review the guest list in a confirmation window, then send individual email invitations through AgentMail.
+- **Guest status tracking** — See who has been invited, who has replied, and whose response is still outstanding in Dinner Elf HQ.
+- **Guest confirmation emails** — After a reply is recorded, send that guest a confirmation of the attendance and dietary details stored for them.
 - **Dietary preference extraction** — Distinguish confirmed allergies, severity, dietary restrictions, preferences, and dislikes from natural language replies.
-- **Personalized menus** — Generate four-course menus with ingredient measurements, cooking instructions, preparation times, and recipe sources when available.
+- **Personalized menus** — Generate four-course menus with ingredient measurements, cooking instructions, preparation times, recipe sources when available, and a clear View recipe action.
 - **Grocery planning** — Consolidate ingredients across recipes, estimate purchase costs, and provide retailer search links.
 - **Pantry management** — Mark ingredients already on hand and automatically adjust estimated purchase costs.
 - **Real-time updates** — Follow agent activity and dinner progress through Server-Sent Events.
@@ -65,9 +67,9 @@ flowchart TD
 ### Workflow
 
 1. The host describes the dinner and provides guest email addresses.
-2. The host verifies their email and confirms the guest list.
+2. The host reviews the guest list, verifies their email, and confirms the invitations.
 3. Communicator sends individual invitations through AgentMail.
-4. Incoming replies are matched to their original invitations and processed into structured guest profiles.
+4. Incoming replies are matched to their original invitations, processed into structured guest profiles, and acknowledged with a confirmation email to that guest.
 5. Chef generates a personalized four-course menu based on the confirmed dinner requirements.
 6. The backend consolidates recipe ingredients, and Shopper estimates grocery costs.
 7. The host reviews recipes, adjusts pantry selections, and explores retailer links.

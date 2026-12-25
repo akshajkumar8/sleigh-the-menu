@@ -789,6 +789,25 @@
     return line;
   }
 
+  function guestStatusChevron() {
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "guest-status-chevron");
+    svg.setAttribute("viewBox", "0 0 12 12");
+    svg.setAttribute("width", "10");
+    svg.setAttribute("height", "10");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M4.2 2.4 L8 6 L4.2 9.6");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.7");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(path);
+    return svg;
+  }
+
   function renderGuestTracker(state) {
     var box = document.getElementById("guest-status");
     var list = document.getElementById("guest-status-list");
@@ -818,9 +837,12 @@
       row.setAttribute("aria-expanded", expandedGuestId === guest.id ? "true" : "false");
       var name = document.createElement("span");
       name.textContent = guest.name || "Guest";
+      var meta = document.createElement("span");
+      meta.className = "guest-status-meta";
       var status = document.createElement("span");
       status.textContent = guest.label || guestStatusLabel(guest);
-      row.append(name, status);
+      meta.append(status, guestStatusChevron());
+      row.append(name, meta);
       row.addEventListener("click", function () {
         expandedGuestId = expandedGuestId === guest.id ? "" : guest.id;
         renderGuestTracker(dinnerState);

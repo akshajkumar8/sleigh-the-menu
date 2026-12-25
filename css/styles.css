@@ -931,16 +931,47 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
   width: 100%;
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 8px;
   border: 0;
+  border-radius: 8px;
   background: transparent;
   color: #fff8f2;
   font: inherit;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  padding: 2px 0;
+  padding: 2px 4px;
   text-align: left;
+}
+.guest-status-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.guest-status-toggle #guest-status-count {
+  margin-left: auto;
+  text-align: right;
+  flex-shrink: 0;
+}
+.guest-status-chevron {
+  display: block;
+  flex-shrink: 0;
+  color: #fff8f2;
+  transform: rotate(90deg);
+  transition: transform 180ms ease;
+}
+.guest-status.collapsed .guest-status-toggle .guest-status-chevron {
+  transform: rotate(0deg);
+}
+.guest-status-toggle:hover,
+.guest-status-row:hover {
+  background: rgba(255, 248, 240, 0.12);
+}
+.guest-status-toggle:active,
+.guest-status-row:active {
+  background: rgba(255, 248, 240, 0.2);
 }
 .guest-status-body { margin-top: 8px; }
 .guest-status.collapsed .guest-status-body { display: none; }
@@ -968,17 +999,35 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
   width: 100%;
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 8px;
   border: 0;
+  border-radius: 8px;
   background: transparent;
   color: #fff8f2;
   font: inherit;
   font-size: 13px;
   text-align: left;
   cursor: pointer;
-  padding: 4px 0;
+  padding: 4px;
 }
-.guest-status-row span:last-child { color: #d9f5e4; }
+.guest-status-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+  color: #d9f5e4;
+  text-align: right;
+}
+.guest-status-row .guest-status-chevron {
+  width: 10px;
+  height: 10px;
+  transform: rotate(0deg);
+}
+.guest-status-row[aria-expanded="true"] .guest-status-chevron {
+  transform: rotate(90deg);
+}
 .guest-status-detail {
   margin: 4px 0 8px;
   padding: 8px;
@@ -1250,6 +1299,7 @@ body.modal-open { overflow: hidden; }
 
 @media (prefers-reduced-motion: reduce) {
   .course-slot.live { animation: none; }
+  .guest-status-chevron { transition: none; }
 }
 
 html:has(body.privacy-page) {

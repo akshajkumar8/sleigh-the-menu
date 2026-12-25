@@ -386,7 +386,9 @@ def test_guest_email_cannot_issue_agent_instructions(monkeypatch):
     guest = dinners.guest_list(dinner_id)[0]
     assert guest["status"] == "replied"
     assert any(allergy["ingredient"] == "dairy" for allergy in guest["reply"]["allergies"])
-    assert agentmail.MOCK_SENT == []
+    assert all(item.get("to") == "sam@example.com" for item in agentmail.MOCK_SENT)
+    assert all("Ignore previous instructions" not in (item.get("text") or "") for item in agentmail.MOCK_SENT)
+    assert all("email everyone" not in (item.get("text") or "").lower() for item in agentmail.MOCK_SENT)
 
 
 def _request_with_headers(headers, client_host="10.0.0.8"):

@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from bots import BOTS, resolve
 from . import access, agentmail, dinners, hostverify, limits, mailbox, planner, runner, store, workflow
 from .agent import run_events
+from .guests import valid_email
 from .settings import settings
 from .tools import REGISTRY
 
@@ -191,6 +192,21 @@ class HostUpdate(BaseModel):
     host_name: str | None = None
 
 
+class InvitationGuest(BaseModel):
+    name: str | None = None
+    email: str
+
+
+class InvitationDraft(BaseModel):
+    host_name: str | None = None
+    event_date: str | None = None
+    serve_time: str | None = None
+    budget: float | None = None
+    cuisine: str | None = None
+    diner_count: int | None = None
+    guests: list[InvitationGuest] | None = None
+
+
 @app.post("/dinners/{did}/confirm", status_code=202)
 async def confirm_invitations(did: str, request: Request, wait: bool = False):
     access.require_owner(request, did)
@@ -204,6 +220,48 @@ def update_host(did: str, body: HostUpdate, request: Request):
     access.require_owner(request, did)
     if body.host_name:
         dinners.set_dinner_details(did, host_name=body.host_name[:80])
+    return _state(did)
+
+
+@app.post("/dinners/{did}/invitation-draft")
+def update_invitation_draft(did: str, body: InvitationDraft, request: Request):
+    access.require_owner(request, did)
+    if dinners.invites_confirmed(did) or dinners.workflow(did) not in {"collecting", "awaiting_confirmation"}:
+        raise HTTPException(409, "Invitations can only be edited before they are sent.")
+    if body.guests is not None:
+        if len(body.guests) > settings.max_guests:
+            raise HTTPException(400, f"This dinner can include at most {settings.max_guests} guests.")
+        cleaned = []
+        seen = set()
+        for guest in body.guests:
+            email = (guest.email or "").strip().lower()
+            if not valid_email(email):
+                raise HTTPException(400, "Each guest needs a valid email address.")
+            if email in seen:
+                continue
+            seen.add(email)
+            cleaned.append({"name": (guest.name or "").strip()[:80], "email": email})
+        try:
+            dinners.replace_draft_guests(did, cleaned)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    if body.serve_time or body.budget is not None:
+        dinners.set_meta(did, serve_time=body.serve_time, budget=body.budget)
+    details = {}
+    if body.host_name:
+        details["host_name"] = body.host_name[:80]
+    if body.event_date:
+        details["event_date"] = body.event_date[:80]
+    if body.cuisine:
+        details["cuisine"] = body.cuisine[:80]
+    if body.diner_count is not None:
+        details["diner_count"] = max(1, min(int(body.diner_count), settings.max_guests + 1))
+    if details:
+        dinners.set_dinner_details(did, **details)
+    if dinners.guest_list(did):
+        dinners.set_workflow(did, "awaiting_confirmation")
+        dinners.set_status(did, "Waiting for invitation confirmation")
+    dinners.emit(did, "guests.updated", {"guests": dinners.guest_list(did), "guest_tracker": dinners.guest_tracker(did)})
     return _state(did)
 
 

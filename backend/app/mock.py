@@ -4,7 +4,7 @@ import asyncio
 import re
 from urllib.parse import quote_plus
 
-from . import dinners, hostverify, workflow
+from . import dinners, hostverify, mailbox, workflow
 from .recipes import recipe_payload
 from .guests import host_confirmed, parse_guest_entries
 from .settings import settings
@@ -241,11 +241,32 @@ async def run_demo(did: str, user_text: str, drain=None):
         return
     dinners.set_status(did, "Demonstration: collecting replies")
     dinners.set_meta(did, title="Christmas Dinner", serve_time="7 PM", guests=[name for name, _ in DEMO_GUESTS], budget=150)
+    demo_emails = {
+        "Sarah": "sarah@example.com",
+        "John": "john@example.com",
+        "Priya": "priya@example.com",
+        "Michael": "michael@example.com",
+    }
+    demo_replies = {
+        "Sarah": {"attendance": "attending", "diet": "vegetarian", "dietary_restrictions": ["vegetarian"], "allergies": [], "preferred_cuisines": ["Italian"], "requires_clarification": False},
+        "John": {"attendance": "attending", "diet": "none", "allergies": [{"ingredient": "peanuts", "severity": "unspecified"}], "requires_clarification": False},
+        "Priya": {"attendance": "attending", "diet": "none", "allergies": [], "intolerances": ["lactose"], "requires_clarification": False},
+        "Michael": {"attendance": "declined", "diet": "unknown", "allergies": [], "requires_clarification": False},
+    }
+    for name, _note in DEMO_GUESTS:
+        dinners.upsert_guest(did, name, demo_emails[name])
     await _stream_chat(did, "Demonstration only: Sarah, John, Priya, and Michael are fictional guests. No email will be sent.")
     await _pause()
     for name, note in DEMO_GUESTS:
+        guest = next(item for item in dinners.guest_list(did) if item["name"] == name)
+        reply = demo_replies[name]
+        dinners.save_reply(guest["id"], reply, reply["attendance"])
+        if reply["attendance"] == "declined":
+            dinners.set_guest_status(guest["id"], "declined")
         dinners.post_hq(did, "communicator", f"Simulated reply from {name}: {note}.")
+        await mailbox.maybe_acknowledge(did, guest["id"], reply, None, f"demo-{guest['id']}")
         await _pause(0.4)
+    dinners.emit(did, "guests.updated", {"guests": dinners.guest_list(did), "guest_tracker": dinners.guest_tracker(did)})
     dinners.post_hq(did, "chef", "John's peanut allergy and Priya's lactose intolerance rule out the usual sides. Michael is not coming.")
     demo_script = [
         ("starter", "Citrus fennel salad", 20, 4.62),
@@ -343,7 +364,6 @@ async def run(did: str, user_text: str, drain=None):
         if dinners.guest_list(did) and "replied" in (user_text or "").lower() or dinners.workflow(did) == "preparing_menu":
             guests = [guest["name"] for guest in dinners.guest_list(did)]
         elif __import__("app.agentmail", fromlist=["mock_mode"]).mock_mode() or __import__("app.mailbox", fromlist=["using_agentmail"]).using_agentmail():
-            from . import mailbox
             sent, failed = [], []
             for guest in dinners.guest_list(did):
                 if guest["status"] not in ("invited", "replied"):
@@ -384,7 +404,10 @@ async def run(did: str, user_text: str, drain=None):
         dinners.post_hq(did, "communicator", f"{g} wrote back with no restrictions.")
         for guest in dinners.guest_list(did):
             if guest["name"] == g:
-                dinners.save_reply(guest["id"], {"summary": "no restrictions"}, "attending")
+                reply = {"attendance": "attending", "diet": "none", "allergies": [], "requires_clarification": False, "summary": "no restrictions"}
+                dinners.save_reply(guest["id"], reply, "attending")
+                await mailbox.maybe_acknowledge(did, guest["id"], reply, None, f"demo-{guest['id']}")
+        dinners.emit(did, "guests.updated", {"guests": dinners.guest_list(did), "guest_tracker": dinners.guest_tracker(did)})
         await _pause(0.5)
     dinners.post_hq(did, "chef", "I have the replies. I'll write one course at a time and skip anything the emails ruled out.")
     await _pause()

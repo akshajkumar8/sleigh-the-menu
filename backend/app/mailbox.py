@@ -196,6 +196,158 @@ async def deliver(to: str, subject: str, text: str, html_body: str, reply_to: st
     return await agentmail.send_message(to, subject, text, html_body, reply_to=reply_inbox() or reply_to)
 
 
+def _header_safe(value: str) -> str:
+    return re.sub(r"[\r\n]+", " ", value or "").strip()
+
+
+def _plain(value: str) -> str:
+    return html.escape(_header_safe(value), quote=True)
+
+
+def acknowledgment_fingerprint(reply) -> str:
+    reply = _as_reply(reply)
+    allergies = ",".join(
+        f"{item.ingredient}:{item.severity or 'unspecified'}" for item in (reply.allergies or [])
+    )
+    return "|".join([
+        reply.attendance or "unknown",
+        reply.diet or "unknown",
+        allergies,
+        ",".join(reply.dietary_restrictions or []),
+        ",".join(reply.disliked_foods or reply.disliked_ingredients or []),
+        "clarify" if reply.requires_clarification else "clear",
+    ])
+
+
+def acknowledgment_bodies(did: str, guest: dict, reply, correction: bool = False) -> tuple[str, str, str]:
+    from .guests import greeting_name
+
+    reply = _as_reply(reply)
+    details = dinners.dinner_details(did)
+    menu = dinners.menu(did)
+    host = _header_safe(details.get("host_name") or "")
+    guest_name = greeting_name(guest.get("name") or "")
+    when = _header_safe(details.get("event_date") or "Christmas Day")
+    serve = _header_safe(menu.get("serve_time") or "6:30 PM")
+    dinner_label = f"{host}'s Christmas dinner" if host and host != "your host" else "Christmas dinner"
+    if reply.attendance == "declined":
+        subject = f"Thanks for letting me know about {dinner_label}"
+    elif correction:
+        subject = f"Updated details for {dinner_label}"
+    else:
+        subject = f"You're all set for {dinner_label}! 🎄" if reply.attendance == "attending" else f"Thanks for your reply about {dinner_label}"
+    subject = _header_safe(subject)[:180]
+    lines = [f"Hi {guest_name},", ""]
+    if correction:
+        lines.append(f"Thanks for the update. I've recorded the latest details for {dinner_label} on {when} at {serve}.")
+    elif reply.attendance == "declined":
+        lines.append(f"Thanks for letting me know. I've recorded that you won't be joining {dinner_label} on {when} at {serve}.")
+    elif reply.attendance == "attending":
+        lines.append(f"Thanks for getting back to me! I've recorded your preferences for {dinner_label} on {when} at {serve}.")
+    else:
+        lines.append(
+            f"Thanks for getting back to me. I've recorded the details you shared for {dinner_label} on {when} at {serve}. "
+            "I have not marked you as attending yet."
+        )
+    lines.append("")
+    recorded = []
+    if reply.attendance == "attending":
+        recorded.append("Attendance: Attending")
+    elif reply.attendance == "declined":
+        recorded.append("Attendance: Declined")
+    elif reply.attendance in {"maybe", "unknown"}:
+        recorded.append("Attendance: Not confirmed yet")
+    if reply.diet and reply.diet not in {"unknown", "none"}:
+        recorded.append("Dietary preference: " + reply.diet.replace("_", "-").title())
+    elif reply.dietary_restrictions:
+        recorded.append("Dietary preference: " + ", ".join(reply.dietary_restrictions))
+    if reply.allergies:
+        recorded.append("Allergies: " + ", ".join(
+            f"{item.ingredient} ({item.severity})" if item.severity and item.severity != "unspecified" else item.ingredient
+            for item in reply.allergies
+        ))
+    avoids = list(dict.fromkeys([*(reply.disliked_foods or []), *(reply.disliked_ingredients or []), *(reply.intolerances or [])]))
+    if avoids:
+        recorded.append("Foods to avoid: " + ", ".join(avoids))
+    if reply.attendance == "attending" and not reply.allergies and (not reply.diet or reply.diet in {"unknown", "none"}) and not avoids:
+        recorded.append("Dietary preference: No restrictions recorded")
+    lines.extend(recorded)
+    if recorded:
+        lines.append("")
+    lines.extend([
+        "Please review these details and reply to this email if anything needs correcting.",
+        "",
+        "Merry Christmas!",
+        "",
+        "Chef Santa",
+        "Sleigh the Menu",
+    ])
+    text = "\n".join(lines) + "\n"
+    html_rows = "".join(f"<p style=\"margin:0 0 6px;\">{_plain(item)}</p>" for item in recorded)
+    html_body = f"""<!DOCTYPE html>
+<html><body style="margin:0;background:#fff6ee;color:#2a1418;font-family:Georgia,serif;">
+  <div style="max-width:560px;margin:24px auto;background:#fffaf4;border:1px solid #e7c36a;border-radius:18px;padding:32px 28px;">
+    <p style="margin:0 0 10px;color:#b42334;letter-spacing:.18em;font-size:12px;">SLEIGH THE MENU</p>
+    <h1 style="margin:0 0 18px;font-weight:500;color:#9d2436;font-size:28px;">{_plain(subject.replace(" 🎄", ""))}</h1>
+    <p style="margin:0 0 14px;">Hi {_plain(guest_name)},</p>
+    <p style="margin:0 0 16px;line-height:1.5;">{_plain(lines[2])}</p>
+    {html_rows}
+    <p style="margin:16px 0;">Please review these details and reply to this email if anything needs correcting.</p>
+    <p style="margin:0;">Merry Christmas!</p>
+    <p style="margin:12px 0 0;">Chef Santa<br>Sleigh the Menu</p>
+  </div>
+</body></html>"""
+    return subject, text, html_body
+
+
+async def maybe_acknowledge(did: str, guest_id: str, merged, previous, message_id: str | None) -> dict:
+    guest = next((item for item in dinners.guest_list(did) if item["id"] == guest_id), None)
+    if not guest:
+        return {"status": "skipped", "reason": "guest missing"}
+    reply = _as_reply(merged)
+    if reply.requires_clarification or reply.extraction_method == "fallback":
+        return {"status": "skipped", "reason": "clarification needed"}
+    fingerprint = acknowledgment_fingerprint(reply)
+    previous_reply = _as_reply(previous) if previous else None
+    correction = bool(previous_reply and acknowledgment_fingerprint(previous_reply) != fingerprint)
+    if previous_reply and not correction:
+        return {"status": "skipped", "reason": "duplicate reply"}
+    if dinners.acknowledgment_fingerprint_seen(did, guest_id, fingerprint) and not correction:
+        return {"status": "skipped", "reason": "already acknowledged"}
+    ack_id = dinners.claim_acknowledgment(did, guest_id, message_id or "", fingerprint)
+    if not ack_id:
+        return {"status": "skipped", "reason": "already claimed"}
+    if dinners.mode(did) == "demo" or not settings.email_sending_enabled or settings.demo_only:
+        dinners.update_acknowledgment(ack_id, status="simulated")
+        dinners.post_hq(did, "communicator", f"Simulated acknowledgment recorded for {guest.get('name') or 'a guest'}. No email was sent.")
+        dinners.emit(did, "guests.updated", {"guests": dinners.guest_list(did), "guest_tracker": dinners.guest_tracker(did)})
+        return {"status": "simulated"}
+    if limits.remaining_emails() <= 2:
+        dinners.update_acknowledgment(ack_id, status="skipped")
+        return {"status": "skipped", "reason": "email capacity reserved"}
+    if not limits.consume_email():
+        dinners.update_acknowledgment(ack_id, status="skipped")
+        return {"status": "skipped", "reason": "daily email allowance reached"}
+    subject, text, html_body = acknowledgment_bodies(did, guest, reply, correction=correction)
+    invitation = next((inv for inv in dinners.invitations(did) if inv["guest_id"] == guest_id), None)
+    reply_to_id = (invitation or {}).get("last_inbound_id") or message_id
+    try:
+        if using_agentmail() and reply_to_id:
+            result = await agentmail.reply_message(reply_to_id, text, html_body, to=guest["email"])
+        else:
+            result = await deliver(guest["email"], subject, text, html_body, reply_inbox() or "")
+    except Exception as exc:  # noqa: BLE001
+        dinners.update_acknowledgment(ack_id, status="uncertain")
+        print(f"acknowledgment send uncertain: {type(exc).__name__}", flush=True)
+        return {"status": "uncertain"}
+    if result.get("error"):
+        dinners.update_acknowledgment(ack_id, status="failed")
+        return {"status": "failed"}
+    dinners.update_acknowledgment(ack_id, status="submitted", provider_id=result.get("provider_id") or result.get("message_id"))
+    dinners.post_hq(did, "communicator", f"Acknowledgment submitted for {guest.get('name') or 'a guest'}.")
+    return {"status": "submitted", **result}
+
+
 def clarification_bodies(guest_name: str, question: str) -> tuple[str, str]:
     from .guests import greeting_name
 
@@ -396,7 +548,10 @@ async def apply_reply(did: str, guest_id: str, body: str, message_id: str | None
             if token_row:
                 dinners.update_invitation(token_row["id"], last_inbound_id=message_id)
         try:
-            return await _commit_reply(did, guest, merged, previous, body, send_email=True)
+            committed = await _commit_reply(did, guest, merged, previous, body, send_email=True)
+            if committed is not False:
+                await maybe_acknowledge(did, guest_id, merged, previous, message_id)
+            return committed
         except Exception:
             if message_id:
                 dinners.delete_inbound(message_id)
@@ -440,7 +595,7 @@ async def _commit_reply(did: str, guest: dict, merged, previous, body: str, send
     note = _hq_note(guest["name"] or "A guest", merged, previous)
     if note:
         dinners.post_hq(did, "communicator", note)
-    dinners.emit(did, "guests.updated", {"guests": dinners.guest_list(did)})
+    dinners.emit(did, "guests.updated", {"guests": dinners.guest_list(did), "guest_tracker": dinners.guest_tracker(did)})
     guest_followup = _guest_clarification_needed(merged, body)
     host_review = bool(merged.requires_clarification or merged.extraction_method == "fallback")
     if guest_followup or host_review:
@@ -610,6 +765,10 @@ async def ingest_agentmail(message: dict) -> bool:
     try:
         body = sanitize_guest_text(body)
         sender = _sender_email(message.get("from") or message.get("from_"))
+        own_inbox = (agentmail.inbox_address() or "").strip().lower()
+        if sender and own_inbox and sender == own_inbox:
+            dinners.quarantine(mid, "ignored message from our inbox")
+            return False
         matched = correlate_agentmail(message)
         if not matched:
             dinners.quarantine(mid, "could not match invitation")

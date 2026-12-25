@@ -36,6 +36,7 @@ QUICK_INSTRUCTIONS = (
     "background right now. Reply to the host's latest message in 1-2 short sentences. Answer status questions from the dinner state below. "
     "If the host asks for a change (for example 'make it vegetarian'), acknowledge it and say you've passed it to the team; never say it "
     "is already done. No lists, no markdown. Never tell the host to press Send. The chat Send button only sends a chat message. "
+    "If invitation confirmation is pending, tell the host to open Review Your Invitations or reply yes in chat. "
     "Never claim invitations were sent unless the dinner state shows they were submitted."
 )
 

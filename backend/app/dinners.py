@@ -55,6 +55,11 @@ with _lock:
     CREATE TABLE IF NOT EXISTS inbound_replies (
         message_id TEXT PRIMARY KEY, dinner_id TEXT, guest_id TEXT, body TEXT, received REAL
     );
+    CREATE TABLE IF NOT EXISTS acknowledgments (
+        id TEXT PRIMARY KEY, dinner_id TEXT, guest_id TEXT, inbound_message_id TEXT,
+        fingerprint TEXT, status TEXT, provider_id TEXT, created REAL, updated REAL,
+        UNIQUE(dinner_id, inbound_message_id)
+    );
     """)
     cols = {r[1] for r in _db.execute("PRAGMA table_info(dinners)").fetchall()}
     for col, decl in (
@@ -63,7 +68,7 @@ with _lock:
         ("cuisine", "TEXT"), ("diner_count", "INTEGER"), ("host_attending", "INTEGER"), ("revision", "INTEGER"),
         ("timezone", "TEXT"), ("current_error", "TEXT"), ("completion_revision", "INTEGER"),
         ("host_email", "TEXT"), ("host_verified", "INTEGER"), ("proceed_available", "INTEGER"),
-        ("message_count", "INTEGER"), ("shop_lock", "REAL"),
+        ("message_count", "INTEGER"), ("shop_lock", "REAL"), ("authorized_emails", "TEXT"),
     ):
         if col not in cols:
             _db.execute(f"ALTER TABLE dinners ADD COLUMN {col} {decl}")
@@ -812,6 +817,7 @@ def state(did: str) -> dict:
         "can_proceed": can_proceed(did),
         "menu": menu(did),
         "guests": guest_list(did),
+        "guest_tracker": guest_tracker(did),
         "cart": cart_state(did),
         "recipes": list_recipes(did),
         "current_error": current_error(did),
@@ -854,13 +860,65 @@ def upsert_guest(did: str, name: str, email: str) -> str:
     row = _q("SELECT id FROM guest_rows WHERE dinner_id=? AND email=?", (did, email))
     if row:
         _x("UPDATE guest_rows SET name=?, updated=? WHERE id=?", (name, time.time(), row[0][0]))
+        remember_authorized_email(did, email)
         return row[0][0]
     gid = uuid.uuid4().hex[:12]
     _x(
         "INSERT INTO guest_rows (id,dinner_id,name,email,attendance,reply_json,status,clarification_count,updated) VALUES (?,?,?,?,?,?,?,?,?)",
         (gid, did, name, email, "unknown", None, "draft", 0, time.time()),
     )
+    remember_authorized_email(did, email)
     return gid
+
+
+def authorized_emails(did: str) -> set[str]:
+    row = _q("SELECT authorized_emails FROM dinners WHERE id=?", (did,))
+    stored = []
+    if row and row[0][0]:
+        try:
+            stored = json.loads(row[0][0])
+        except json.JSONDecodeError:
+            stored = []
+    return {str(item).lower() for item in stored if item}
+
+
+def remember_authorized_email(did: str, email: str) -> None:
+    email = (email or "").strip().lower()
+    if not email:
+        return
+    current = authorized_emails(did)
+    if email in current:
+        return
+    current.add(email)
+    _x("UPDATE dinners SET authorized_emails=?, updated=? WHERE id=?", (json.dumps(sorted(current)), time.time(), did))
+
+
+def replace_draft_guests(did: str, guests: list[dict]) -> None:
+    if invites_confirmed(did) or workflow(did) not in {"collecting", "awaiting_confirmation"}:
+        raise ValueError("Invitations can only be edited before they are sent.")
+    wanted = []
+    seen = set()
+    for guest in guests:
+        email = str(guest.get("email") or "").strip().lower()
+        name = str(guest.get("name") or "").strip() or email.split("@")[0].title()
+        if not email or email in seen:
+            continue
+        from .guests import valid_email
+        if not valid_email(email):
+            raise ValueError("Each guest needs a valid email address.")
+        seen.add(email)
+        wanted.append({"name": name[:80], "email": email})
+    if not wanted:
+        raise ValueError("Add at least one guest email before confirming invitations.")
+    existing = {guest["email"]: guest for guest in guest_list(did)}
+    for email, guest in existing.items():
+        if email not in seen:
+            _x("DELETE FROM guest_rows WHERE id=?", (guest["id"],))
+    for guest in wanted:
+        upsert_guest(did, guest["name"], guest["email"])
+        remember_authorized_email(did, guest["email"])
+    set_meta(did, guests=[guest["name"] for guest in guest_list(did)])
+    bump_revision(did)
 
 
 def guest_list(did: str) -> list[dict]:
@@ -876,6 +934,125 @@ def guest_list(did: str) -> list[dict]:
             "status": status_, "reply": reply, "clarification_count": clar or 0,
         })
     return out
+
+
+def _invitation_for_guest(did: str, guest_id: str) -> dict | None:
+    for invitation in invitations(did):
+        if invitation["guest_id"] == guest_id:
+            return invitation
+    return None
+
+
+def guest_status_label(did: str, guest: dict) -> str:
+    reply = guest.get("reply") or {}
+    invitation = _invitation_for_guest(did, guest["id"])
+    failure = str((invitation or {}).get("failure") or "").lower()
+    if invitation and invitation.get("status") == "failed":
+        if any(word in failure for word in ("deliver", "bounce", "undeliver")):
+            return "Delivery failed"
+        return "Invitation failed"
+    if guest.get("status") == "failed":
+        return "Invitation failed"
+    if guest.get("status") == "needs_clarification" or reply.get("requires_clarification"):
+        return "Awaiting clarification"
+    if guest.get("attendance") == "declined" or guest.get("status") == "declined":
+        return "Declined"
+    if guest.get("attendance") == "attending" and guest.get("status") == "replied":
+        return "Attending"
+    if guest.get("status") == "replied":
+        return "Reply received"
+    if guest.get("status") == "invited":
+        return "Awaiting reply"
+    if invitation and invitation.get("status") == "queued":
+        return "Invitation pending"
+    if invitation and invitation.get("status") == "submitted":
+        return "Invitation submitted"
+    if workflow(did) == "awaiting_confirmation" or guest.get("status") in {None, "draft", "pending"}:
+        return "Awaiting host confirmation"
+    return "Awaiting reply"
+
+
+def guest_has_responded(guest: dict) -> bool:
+    return guest.get("status") in {"replied", "needs_clarification", "declined"} or guest.get("attendance") == "declined"
+
+
+def guest_tracker(did: str) -> dict:
+    guests = guest_list(did)
+    rows = []
+    for guest in guests:
+        reply = guest.get("reply") or {}
+        rows.append({
+            "id": guest["id"],
+            "name": guest["name"] or "Guest",
+            "email": guest["email"],
+            "attendance": guest.get("attendance") or "unknown",
+            "status": guest.get("status"),
+            "label": guest_status_label(did, guest),
+            "responded": guest_has_responded(guest),
+            "diet": reply.get("diet"),
+            "dietary_restrictions": reply.get("dietary_restrictions") or [],
+            "allergies": reply.get("allergies") or [],
+            "intolerances": reply.get("intolerances") or [],
+            "disliked_foods": reply.get("disliked_foods") or [],
+            "disliked_ingredients": reply.get("disliked_ingredients") or [],
+            "preferred_foods": reply.get("preferred_foods") or [],
+            "preferred_cuisines": reply.get("preferred_cuisines") or [],
+            "additional_notes": reply.get("additional_notes") or "",
+            "requires_clarification": bool(reply.get("requires_clarification")),
+        })
+    responded = sum(1 for guest in rows if guest["responded"])
+    attending = sum(1 for guest in rows if guest["attendance"] == "attending")
+    declined = sum(1 for guest in rows if guest["attendance"] == "declined" or guest["label"] == "Declined")
+    return {
+        "guests": rows,
+        "total": len(rows),
+        "responded": responded,
+        "attending": attending,
+        "declined": declined,
+        "awaiting": max(0, len(rows) - responded),
+    }
+
+
+def claim_acknowledgment(did: str, guest_id: str, inbound_message_id: str, fingerprint: str) -> str | None:
+    ack_id = uuid.uuid4().hex[:12]
+    now = time.time()
+    key = inbound_message_id or f"guest:{guest_id}:{fingerprint}"
+    try:
+        _x(
+            "INSERT INTO acknowledgments (id,dinner_id,guest_id,inbound_message_id,fingerprint,status,provider_id,created,updated) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (ack_id, did, guest_id, key, fingerprint, "pending", None, now, now),
+        )
+        return ack_id
+    except Exception:
+        return None
+
+
+def acknowledgment_fingerprint_seen(did: str, guest_id: str, fingerprint: str) -> bool:
+    row = _q(
+        "SELECT 1 FROM acknowledgments WHERE dinner_id=? AND guest_id=? AND fingerprint=? AND status IN ('pending','submitted','simulated','uncertain')",
+        (did, guest_id, fingerprint),
+    )
+    return bool(row)
+
+
+def update_acknowledgment(ack_id: str, **fields):
+    if not fields:
+        return
+    fields = {**fields, "updated": time.time()}
+    cols = ", ".join(f"{k}=?" for k in fields)
+    _x(f"UPDATE acknowledgments SET {cols} WHERE id=?", (*fields.values(), ack_id))
+
+
+def acknowledgments(did: str) -> list[dict]:
+    rows = _q(
+        "SELECT id,guest_id,inbound_message_id,fingerprint,status,provider_id FROM acknowledgments WHERE dinner_id=? ORDER BY created",
+        (did,),
+    )
+    return [
+        {"id": i, "guest_id": g, "inbound_message_id": m, "fingerprint": f, "status": s, "provider_id": p}
+        for i, g, m, f, s, p in rows
+    ]
 
 
 def guest_by_token(token: str) -> dict | None:
@@ -964,7 +1141,24 @@ def invitation_matches_for_message(message_id: str) -> list[dict]:
         f"FROM invitations WHERE message_id IN ({placeholders}) OR provider_id IN ({placeholders}) OR last_inbound_id IN ({placeholders})",
         variants + variants + variants,
     )
-    return [_invitation_dict(row) for row in rows]
+    matches = [_invitation_dict(row) for row in rows]
+    seen = {item["id"] for item in matches}
+    ack_rows = _q(
+        f"SELECT dinner_id, guest_id FROM acknowledgments WHERE provider_id IN ({placeholders})",
+        variants,
+    )
+    for dinner_id, guest_id in ack_rows:
+        inv_rows = _q(
+            "SELECT id,dinner_id,guest_id,recipient,token,status,thread_id,message_id,provider_id,submitted,last_inbound_id "
+            "FROM invitations WHERE dinner_id=? AND guest_id=?",
+            (dinner_id, guest_id),
+        )
+        for row in inv_rows:
+            item = _invitation_dict(row)
+            if item["id"] not in seen:
+                matches.append(item)
+                seen.add(item["id"])
+    return matches
 
 
 def invitation_by_message(message_id: str) -> dict | None:
@@ -1041,7 +1235,7 @@ def log_usage(kind: str, dinner_id: str | None, ip: str | None):
 
 
 def delete_dinner(did: str):
-    for table in ("chat", "hq", "courses", "events", "cart", "items", "guest_rows", "invitations", "inbound_replies", "recipes"):
+    for table in ("chat", "hq", "courses", "events", "cart", "items", "guest_rows", "invitations", "inbound_replies", "recipes", "acknowledgments"):
         _x(f"DELETE FROM {table} WHERE dinner_id=?", (did,))
     _x("DELETE FROM dinners WHERE id=?", (did,))
 

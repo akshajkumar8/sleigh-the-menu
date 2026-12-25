@@ -18,12 +18,12 @@ from .guests import (
 from .settings import settings
 
 CONFIRM_REVIEW = (
-    "Please review the invitation details below. Invitations are not sent yet. "
-    "Tap Confirm & Send Invitations, or reply yes in this chat."
+    "I've put together your guest list! Please review the invitation details before I send them. "
+    "Open Review Your Invitations and choose Confirm & Send Invitations, or reply yes in this chat."
 )
 CONFIRM_PENDING = (
     "The invitations have not been sent yet. "
-    "Tap Confirm & Send Invitations below, or reply yes in this chat. "
+    "Use Review to open the invitation details and choose Confirm & Send Invitations, or reply yes in this chat. "
     "The chat Send button only sends a message here."
 )
 
@@ -64,7 +64,7 @@ async def maybe_confirm_and_send(did: str, text: str) -> str | None:
         if dinners.invites_confirmed(did):
             return "Those invitations have already been submitted."
         return None
-    allowed = emails_in_texts(dinners.host_texts(did))
+    allowed = emails_in_texts(dinners.host_texts(did)) | dinners.authorized_emails(did)
     guests = [g for g in dinners.guest_list(did) if g["email"] in allowed]
     if not guests:
         return "I can only invite email addresses you typed in this chat."

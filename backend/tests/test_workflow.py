@@ -60,10 +60,18 @@ def test_guest_names_drop_instruction_words():
         "Jordan Hale <jordan@example.com>": "Jordan Hale",
         "Sarah: sarah@example.com": "Sarah",
         "John - john@example.com": "John",
+        "Italian food. Guests: sarah@example.com and michael@example.com.": "Sarah",
     }
     for text, name in cases.items():
         guests = parse_guest_entries(text)
         assert guests[0]["name"] == name, text
+    natural = parse_guest_entries(
+        "Christmas dinner on December 25 at 7 PM. Italian food. Guests: sarah@example.com and michael@example.com."
+    )
+    assert [(guest["name"], guest["email"]) for guest in natural] == [
+        ("Sarah", "sarah@example.com"),
+        ("Michael", "michael@example.com"),
+    ]
     assert parse_host_name("I'm hosting dinner") is None
 
 

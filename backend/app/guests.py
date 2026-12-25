@@ -157,6 +157,16 @@ def _clean_name(candidate: str) -> str:
     return " ".join(part[:1].upper() + part[1:] for part in name.split())
 
 
+def _usable_guest_name(name: str) -> bool:
+    if not name:
+        return False
+    for part in name.split():
+        token = re.sub(r"[^a-z]", "", part.lower())
+        if token in _NAME_STOP:
+            return False
+    return True
+
+
 def _name_from_prefix(prefix: str) -> str:
     text = (prefix or "").strip()
     patterns = [
@@ -171,13 +181,13 @@ def _name_from_prefix(prefix: str) -> str:
         match = re.search(pattern, text, re.I)
         if match:
             name = _clean_name(match.group(1))
-            if name:
+            if _usable_guest_name(name):
                 return name
-    tail = re.split(r"[\n,;]", text)[-1]
-    words = tail.split()
+    tail = EMAIL_RE.sub(" ", re.split(r"[\n,;]", text)[-1])
+    words = [word for word in tail.split() if word]
     if words:
         name = _clean_name(" ".join(words[-2:]))
-        if name and name.lower() not in _NAME_STOP:
+        if _usable_guest_name(name):
             return name
     return ""
 

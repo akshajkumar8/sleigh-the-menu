@@ -632,6 +632,16 @@ def list_recipes(did: str) -> dict:
     return {course: recipe for course in COURSES if (recipe := get_recipe(did, course))}
 
 
+def list_recipes_readonly(did: str) -> dict:
+    """Return naturalized recipes without writing them back to SQLite."""
+    stored = {}
+    for course, raw in _q("SELECT course, recipe FROM recipes WHERE dinner_id=?", (did,)):
+        recipe = naturalize_recipe(load_recipe(raw))
+        if recipe:
+            stored[course] = recipe
+    return stored
+
+
 def set_course(did: str, course: str, dish=None, minutes=None, cost=None) -> dict:
     name = str(course).strip().lower()
     if name not in COURSES:

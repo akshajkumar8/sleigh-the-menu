@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from bots import BOTS, resolve
-from . import access, agentmail, dinners, hostverify, limits, mailbox, planner, runner, store, workflow
+from . import access, agentmail, cookbook, dinners, hostverify, limits, mailbox, planner, runner, store, workflow
 from .agent import run_events
 from .guests import valid_email
 from .settings import settings
@@ -298,6 +298,25 @@ def get_recipe(did: str, course: str, request: Request):
     recipe = {**recipe, "estimated_cost": next((c["cost"] for c in dinners.menu(did)["courses"] if c["course"] == course), None)}
     recipe["cart_items"] = [item for item in cart["items"] if item["course"] in {course, "other"}]
     return recipe
+
+
+@app.get("/dinners/{did}/menu.pdf")
+def download_menu_pdf(did: str, request: Request):
+    access.require_owner(request, did)
+    if not cookbook.recipes_ready(did):
+        raise HTTPException(409, "The menu and recipes are not ready to save yet.")
+    try:
+        pdf, filename = cookbook.build_pdf(did)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception:
+        raise HTTPException(500, "The PDF could not be prepared.")
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "private, no-store, max-age=0",
+        "Pragma": "no-cache",
+    }
+    return Response(content=pdf, media_type="application/pdf", headers=headers)
 
 
 @app.post("/dinners/{did}/messages", status_code=202)

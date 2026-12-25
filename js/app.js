@@ -32,6 +32,7 @@
   var recipeDialog = document.getElementById("recipe-dialog");
   var cartDialog = document.getElementById("cart-dialog");
   var inviteDialog = document.getElementById("invite-dialog");
+  var guestDialog = document.getElementById("guest-dialog");
   var cartExpand = document.getElementById("cart-expand");
 
   var dinnerId = null;
@@ -53,8 +54,9 @@
   var retryingShopping = false;
   var inviteSending = false;
   var inviteOpenedFor = "";
-  var guestStatusCollapsed = false;
   var expandedGuestId = "";
+  var guestBodyScroll = 0;
+  var crewScrollBeforeModal = 0;
   var recipeMenuScroll = 0;
   var recipePageScroll = 0;
 
@@ -740,7 +742,9 @@
         steps.appendChild(li);
       });
       document.getElementById("recipe-diet").textContent = (recipe.dietary_notes || []).join(" ");
+      if (guestDialog && guestDialog.open) closeGuestModal(false);
       recipeDialog.showModal();
+      syncModalLock();
       document.getElementById("recipe-close").focus();
     };
     if (local) {
@@ -754,6 +758,7 @@
 
   function closeRecipe() {
     if (recipeDialog.open) recipeDialog.close();
+    syncModalLock();
     var menuCard = document.getElementById("menu-card");
     if (menuCard) menuCard.scrollTop = recipeMenuScroll;
     window.scrollTo(0, recipePageScroll);
@@ -762,13 +767,16 @@
 
   function openCart() {
     lastFocus = document.activeElement;
+    if (guestDialog && guestDialog.open) closeGuestModal(false);
     renderExpandedCart((dinnerState && dinnerState.cart) || { items: [] });
     cartDialog.showModal();
+    syncModalLock();
     document.getElementById("cart-close").focus();
   }
 
   function closeCart() {
     if (cartDialog.open) cartDialog.close();
+    syncModalLock();
     if (lastFocus && lastFocus.focus) lastFocus.focus();
   }
 
@@ -787,6 +795,61 @@
     var line = document.createElement("p");
     line.textContent = label + ": " + text;
     return line;
+  }
+
+  function guestResponseCount(responded, total) {
+    var noun = Number(total) === 1 ? "guest" : "guests";
+    return String(responded || 0) + " of " + String(total || 0) + " " + noun + " responded";
+  }
+
+  function dietPreferenceText(guest) {
+    if (!guest || !guest.diet || guest.diet === "unknown" || guest.diet === "none") return "";
+    return String(guest.diet).replace(/_/g, "-");
+  }
+
+  function normalizeDetailValue(value) {
+    return String(value || "").trim().toLowerCase().replace(/_/g, "-");
+  }
+
+  function restrictionTexts(guest) {
+    return ((guest && guest.dietary_restrictions) || []).map(function (item) {
+      return String(item || "").trim();
+    }).filter(Boolean);
+  }
+
+  function restrictionsRepeatPreference(guest) {
+    var preference = normalizeDetailValue(dietPreferenceText(guest));
+    var restrictions = restrictionTexts(guest).map(normalizeDetailValue);
+    if (!preference || !restrictions.length) return false;
+    return restrictions.every(function (item) { return item === preference; });
+  }
+
+  function guestStatusTone(guest) {
+    var label = (guest && (guest.label || guestStatusLabel(guest))) || "";
+    if (label === "Attending" || label === "Reply received") return "attending";
+    if (label === "Declined") return "declined";
+    if (label === "Awaiting clarification") return "clarify";
+    if (label === "Invitation failed") return "failed";
+    return "pending";
+  }
+
+  function otherDialogOpen() {
+    return Boolean(
+      (recipeDialog && recipeDialog.open) ||
+      (cartDialog && cartDialog.open) ||
+      (inviteDialog && inviteDialog.open) ||
+      (confirmDialog && confirmDialog.open)
+    );
+  }
+
+  function syncModalLock() {
+    setModalOpen(Boolean(
+      (guestDialog && guestDialog.open) ||
+      (inviteDialog && inviteDialog.open) ||
+      (recipeDialog && recipeDialog.open) ||
+      (cartDialog && cartDialog.open) ||
+      (confirmDialog && confirmDialog.open)
+    ));
   }
 
   function guestStatusChevron() {
@@ -808,67 +871,92 @@
     return svg;
   }
 
-  function renderGuestTracker(state) {
-    var box = document.getElementById("guest-status");
-    var list = document.getElementById("guest-status-list");
-    var count = document.getElementById("guest-status-count");
-    var bar = document.getElementById("guest-status-bar");
-    var progress = document.getElementById("guest-status-progress");
-    var badge = document.getElementById("hq-badge");
-    var tracker = (state && state.guest_tracker) || { guests: [], total: 0, responded: 0, awaiting: 0 };
-    var guests = tracker.guests || [];
-    if (!box || !list) return;
-    box.hidden = !guests.length;
-    box.classList.toggle("collapsed", guestStatusCollapsed);
-    var toggle = document.getElementById("guest-status-toggle");
-    if (toggle) toggle.setAttribute("aria-expanded", guestStatusCollapsed ? "false" : "true");
-    if (count) count.textContent = tracker.responded + " of " + tracker.total + " guests responded";
+  function setProgress(progress, bar, tracker) {
     if (progress) {
       progress.setAttribute("aria-valuemax", String(tracker.total || 0));
       progress.setAttribute("aria-valuenow", String(tracker.responded || 0));
     }
     if (bar) bar.style.width = tracker.total ? Math.round((tracker.responded / tracker.total) * 100) + "%" : "0%";
-    list.innerHTML = "";
-    guests.forEach(function (guest) {
-      var item = document.createElement("li");
-      var row = document.createElement("button");
-      row.type = "button";
-      row.className = "guest-status-row";
-      row.setAttribute("aria-expanded", expandedGuestId === guest.id ? "true" : "false");
-      var name = document.createElement("span");
-      name.textContent = guest.name || "Guest";
-      var meta = document.createElement("span");
-      meta.className = "guest-status-meta";
-      var status = document.createElement("span");
-      status.textContent = guest.label || guestStatusLabel(guest);
-      meta.append(status, guestStatusChevron());
-      row.append(name, meta);
-      row.addEventListener("click", function () {
-        expandedGuestId = expandedGuestId === guest.id ? "" : guest.id;
-        renderGuestTracker(dinnerState);
-      });
-      item.appendChild(row);
-      if (expandedGuestId === guest.id) {
-        var detail = document.createElement("div");
-        detail.className = "guest-status-detail";
-        [
-          detailLine("Name", guest.name),
-          detailLine("Email", guest.email),
-          detailLine("Attendance", guest.attendance === "attending" ? "Attending" : guest.attendance === "declined" ? "Declined" : "Not confirmed"),
-          detailLine("Dietary preference", guest.diet && guest.diet !== "unknown" && guest.diet !== "none" ? String(guest.diet).replace("_", "-") : ""),
-          detailLine("Dietary restrictions", guest.dietary_restrictions),
-          detailLine("Allergies", (guest.allergies || []).map(allergyText)),
-          detailLine("Intolerances", guest.intolerances),
-          detailLine("Foods to avoid", [].concat(guest.disliked_foods || [], guest.disliked_ingredients || [])),
-          detailLine("Enjoyment preferences", [].concat(guest.preferred_foods || [], guest.preferred_cuisines || [])),
-          detailLine("Notes", guest.additional_notes),
-        ].forEach(function (line) {
-          if (line) detail.appendChild(line);
-        });
-        item.appendChild(detail);
+  }
+
+  function renderGuestTracker(state) {
+    var box = document.getElementById("guest-status");
+    var list = document.getElementById("guest-status-list");
+    var count = document.getElementById("guest-status-count");
+    var dialogCount = document.getElementById("guest-dialog-count");
+    var bar = document.getElementById("guest-status-bar");
+    var dialogBar = document.getElementById("guest-dialog-bar");
+    var progress = document.getElementById("guest-status-progress");
+    var dialogProgress = document.getElementById("guest-dialog-progress");
+    var badge = document.getElementById("hq-badge");
+    var tracker = (state && state.guest_tracker) || { guests: [], total: 0, responded: 0, awaiting: 0 };
+    var guests = tracker.guests || [];
+    var countText = guestResponseCount(tracker.responded, tracker.total);
+    var activeGuestId = "";
+    if (!box) return;
+    box.hidden = !guests.length;
+    var toggle = document.getElementById("guest-status-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", guestDialog && guestDialog.open ? "true" : "false");
+    if (count) count.textContent = countText;
+    if (dialogCount) dialogCount.textContent = countText;
+    setProgress(progress, bar, tracker);
+    setProgress(dialogProgress, dialogBar, tracker);
+    if (!guests.length && guestDialog && guestDialog.open) closeGuestModal(false);
+    if (list) {
+      var dialogBody = document.getElementById("guest-dialog-body");
+      guestBodyScroll = dialogBody ? dialogBody.scrollTop : 0;
+      if (document.activeElement && list.contains(document.activeElement)) {
+        activeGuestId = document.activeElement.getAttribute("data-guest-id") || "";
       }
-      list.appendChild(item);
-    });
+      list.innerHTML = "";
+      guests.forEach(function (guest) {
+        var item = document.createElement("li");
+        var row = document.createElement("button");
+        row.type = "button";
+        row.className = "guest-status-row " + guestStatusTone(guest);
+        row.setAttribute("data-guest-id", guest.id || "");
+        row.setAttribute("aria-expanded", expandedGuestId === guest.id ? "true" : "false");
+        var name = document.createElement("span");
+        name.textContent = guest.name || "Guest";
+        var meta = document.createElement("span");
+        meta.className = "guest-status-meta";
+        var status = document.createElement("span");
+        status.className = "guest-status-label";
+        status.textContent = guest.label || guestStatusLabel(guest);
+        meta.append(status, guestStatusChevron());
+        row.append(name, meta);
+        row.addEventListener("click", function () {
+          expandedGuestId = expandedGuestId === guest.id ? "" : guest.id;
+          renderGuestTracker(dinnerState);
+        });
+        item.appendChild(row);
+        if (expandedGuestId === guest.id) {
+          var detail = document.createElement("div");
+          detail.className = "guest-status-detail";
+          var restrictions = restrictionsRepeatPreference(guest) ? [] : restrictionTexts(guest);
+          [
+            detailLine("Email", guest.email),
+            detailLine("Attendance", guest.attendance === "attending" ? "Attending" : guest.attendance === "declined" ? "Declined" : "Not confirmed"),
+            detailLine("Dietary preference", dietPreferenceText(guest)),
+            detailLine("Dietary restrictions", restrictions),
+            detailLine("Allergies", (guest.allergies || []).map(allergyText)),
+            detailLine("Intolerances", guest.intolerances),
+            detailLine("Foods to avoid", [].concat(guest.disliked_foods || [], guest.disliked_ingredients || [])),
+            detailLine("Enjoyment preferences", [].concat(guest.preferred_foods || [], guest.preferred_cuisines || [])),
+            detailLine("Notes", guest.additional_notes),
+          ].forEach(function (line) {
+            if (line) detail.appendChild(line);
+          });
+          item.appendChild(detail);
+        }
+        list.appendChild(item);
+      });
+      if (dialogBody) dialogBody.scrollTop = guestBodyScroll;
+      if (activeGuestId) {
+        var restored = list.querySelector('[data-guest-id="' + activeGuestId.replace(/"/g, "") + '"]');
+        if (restored) restored.focus();
+      }
+    }
     if (badge) {
       var pending = tracker.awaiting || 0;
       badge.hidden = !pending;
@@ -958,11 +1046,43 @@
     inviteDialog.style.setProperty("--invite-vvh", Math.round(window.visualViewport.height) + "px");
   }
 
+  function syncGuestViewport() {
+    if (!guestDialog || !window.visualViewport) return;
+    guestDialog.style.setProperty("--guest-vvh", Math.round(window.visualViewport.height) + "px");
+  }
+
+  function openGuestModal() {
+    var box = document.getElementById("guest-status");
+    if (!guestDialog || guestDialog.open || !box || box.hidden || otherDialogOpen()) return;
+    lastFocus = document.getElementById("guest-status-toggle") || document.activeElement;
+    crewScrollBeforeModal = crewThread ? crewThread.scrollTop : 0;
+    guestDialog.showModal();
+    syncModalLock();
+    syncGuestViewport();
+    var toggle = document.getElementById("guest-status-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", "true");
+    renderGuestTracker(dinnerState);
+    var close = document.getElementById("guest-close");
+    if (close) close.focus();
+  }
+
+  function closeGuestModal(restoreFocus) {
+    if (guestDialog && guestDialog.open) guestDialog.close();
+    syncModalLock();
+    var toggle = document.getElementById("guest-status-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", "false");
+    if (crewThread) crewThread.scrollTop = crewScrollBeforeModal;
+    if (restoreFocus === false) return;
+    if (toggle && toggle.focus && !document.getElementById("guest-status").hidden) toggle.focus();
+    else if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+
   function openInviteModal() {
     if (!inviteDialog || inviteDialog.open) return;
+    if (guestDialog && guestDialog.open) closeGuestModal(false);
     lastFocus = document.activeElement;
     inviteDialog.showModal();
-    setModalOpen(true);
+    syncModalLock();
     syncInviteViewport();
     var close = document.getElementById("invite-close");
     if (close) close.focus();
@@ -970,7 +1090,7 @@
 
   function closeInviteModal(dismissed) {
     if (inviteDialog && inviteDialog.open) inviteDialog.close();
-    setModalOpen(Boolean(recipeDialog.open || cartDialog.open || (confirmDialog && confirmDialog.open)));
+    syncModalLock();
     var pending = document.getElementById("invite-pending");
     if (dismissed && dinnerState && dinnerState.confirmation) {
       window.sessionStorage.setItem(inviteDismissKey(), inviteRevisionKey(dinnerState));
@@ -1546,6 +1666,7 @@
       closeRecipe();
       closeCart();
       if (inviteDialog && inviteDialog.open) closeInviteModal(true);
+      if (guestDialog && guestDialog.open) closeGuestModal();
     }
   });
 
@@ -1713,9 +1834,20 @@
     if (pending) pending.hidden = true;
   });
   document.getElementById("guest-status-toggle").addEventListener("click", function () {
-    guestStatusCollapsed = !guestStatusCollapsed;
-    renderGuestTracker(dinnerState);
+    openGuestModal();
   });
+  document.getElementById("guest-close").addEventListener("click", function () {
+    closeGuestModal();
+  });
+  if (guestDialog) {
+    guestDialog.addEventListener("cancel", function (event) {
+      event.preventDefault();
+      closeGuestModal();
+    });
+    guestDialog.addEventListener("click", function (event) {
+      if (event.target === guestDialog) closeGuestModal();
+    });
+  }
   if (inviteDialog) {
     inviteDialog.addEventListener("cancel", function (event) {
       event.preventDefault();
@@ -1840,6 +1972,8 @@
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", syncInviteViewport);
     window.visualViewport.addEventListener("scroll", syncInviteViewport);
+    window.visualViewport.addEventListener("resize", syncGuestViewport);
+    window.visualViewport.addEventListener("scroll", syncGuestViewport);
   }
 
   setReady(false);

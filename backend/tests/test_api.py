@@ -57,6 +57,9 @@ def test_home_page_has_invitation_confirmation_controls():
     assert 'id="invite-confirm-body"' in home.text
     assert 'id="invite-dialog"' in home.text
     assert 'id="guest-status"' in home.text
+    assert 'id="guest-dialog"' in home.text
+    assert "View guests" in home.text
+    assert 'id="guest-status-list"' in home.text
     assert "View recipe" in client.get("/js/app.js").text
     script = client.get("/js/app.js")
     assert script.status_code == 200

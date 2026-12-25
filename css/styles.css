@@ -920,8 +920,8 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
   border: 1px solid #f0c9a0;
 }
 .guest-status {
-  margin: 10px 0 8px;
-  padding: 8px 10px;
+  margin: 8px 0 6px;
+  padding: 0;
   border-radius: 14px;
   background: rgba(255, 248, 240, 0.1);
   border: 1px solid rgba(176, 236, 196, 0.22);
@@ -930,86 +930,144 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
 .guest-status-toggle {
   width: 100%;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 14px;
   background: transparent;
   color: #fff8f2;
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
   cursor: pointer;
-  padding: 2px 4px;
+  padding: 8px 10px;
   text-align: left;
 }
-.guest-status-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.guest-status-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px 12px;
   min-width: 0;
 }
-.guest-status-toggle #guest-status-count {
-  margin-left: auto;
-  text-align: right;
-  flex-shrink: 0;
+.guest-status-title {
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
 }
-.guest-status-chevron {
-  display: block;
+.guest-status-action {
   flex-shrink: 0;
+  color: #d9f5e4;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.guest-status-count {
   color: #fff8f2;
-  transform: rotate(90deg);
-  transition: transform 180ms ease;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
-.guest-status.collapsed .guest-status-toggle .guest-status-chevron {
-  transform: rotate(0deg);
+.guest-status-toggle:hover { background: rgba(255, 248, 240, 0.12); }
+.guest-status-toggle:active { background: rgba(255, 248, 240, 0.2); }
+.guest-status-toggle:focus-visible {
+  outline: 2px solid #ffe7b0;
+  outline-offset: 2px;
 }
-.guest-status-toggle:hover,
-.guest-status-row:hover {
-  background: rgba(255, 248, 240, 0.12);
-}
-.guest-status-toggle:active,
-.guest-status-row:active {
-  background: rgba(255, 248, 240, 0.2);
-}
-.guest-status-body { margin-top: 8px; }
-.guest-status.collapsed .guest-status-body { display: none; }
-.guest-status-progress {
+.guest-status-progress,
+.guest-dialog-progress {
+  display: block;
   height: 6px;
   border-radius: 999px;
-  background: rgba(255, 248, 240, 0.18);
   overflow: hidden;
 }
-.guest-status-progress span {
+.guest-status-progress { background: rgba(255, 248, 240, 0.18); }
+.guest-dialog-progress { background: rgba(20, 107, 69, 0.14); }
+.guest-status-progress span,
+.guest-dialog-progress span {
   display: block;
   height: 100%;
   width: 0;
   background: linear-gradient(90deg, #e7c36a, #7dcea0);
 }
+.guest-dialog {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  max-width: none;
+  max-height: none;
+}
+.guest-dialog::backdrop { background: rgba(30, 8, 12, 0.55); }
+.guest-card {
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(86dvh, 820px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: linear-gradient(180deg, #fffaf4, #fff1e4);
+  color: #3d2420;
+  border-radius: 22px;
+  border: 1px solid rgba(210, 58, 74, 0.18);
+  box-shadow: 0 22px 40px rgba(70, 8, 18, 0.28);
+}
+.guest-card-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 18px 10px;
+  flex: 0 0 auto;
+}
+.guest-card-head h2 {
+  margin: 0;
+  font-family: "Cormorant Garamond", Georgia, serif;
+  font-size: 30px;
+  font-weight: 600;
+  color: #2a1418;
+}
+.guest-card-head p {
+  margin: 4px 0 0;
+  color: #3d2420;
+  font-size: 14px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.guest-card-body {
+  min-height: 0;
+  overflow: auto;
+  flex: 1 1 auto;
+  padding: 0 18px 16px;
+}
 .guest-status-list {
   list-style: none;
-  margin: 8px 0 0;
+  margin: 12px 0 0;
   padding: 0;
-  max-height: 148px;
-  overflow: auto;
 }
 .guest-status-list li { margin: 0 0 6px; }
 .guest-status-row {
   width: 100%;
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: #fff8f2;
+  border-radius: 10px;
+  background: rgba(20, 107, 69, 0.06);
+  color: #3d2420;
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   text-align: left;
   cursor: pointer;
-  padding: 4px;
+  padding: 8px 10px;
+}
+.guest-status-row > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.guest-status-row:hover { background: rgba(20, 107, 69, 0.12); }
+.guest-status-row:active { background: rgba(20, 107, 69, 0.18); }
+.guest-status-row:focus-visible {
+  outline: 2px solid #146b45;
+  outline-offset: 2px;
 }
 .guest-status-meta {
   display: inline-flex;
@@ -1017,24 +1075,34 @@ input::placeholder, textarea::placeholder { color: #9a6a72; }
   justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
-  color: #d9f5e4;
+  flex-shrink: 0;
   text-align: right;
+  font-weight: 600;
 }
-.guest-status-row .guest-status-chevron {
-  width: 10px;
-  height: 10px;
+.guest-status-meta .guest-status-label { overflow-wrap: anywhere; }
+.guest-status-row.attending .guest-status-label { color: #146b45; }
+.guest-status-row.declined .guest-status-label { color: #9d2436; }
+.guest-status-row.clarify .guest-status-label { color: #8d5a22; }
+.guest-status-row.failed .guest-status-label { color: #9d2436; }
+.guest-status-row.pending .guest-status-label { color: #6d4a32; }
+.guest-status-chevron {
+  display: block;
+  flex-shrink: 0;
+  color: #146b45;
   transform: rotate(0deg);
+  transition: transform 180ms ease;
 }
 .guest-status-row[aria-expanded="true"] .guest-status-chevron {
   transform: rotate(90deg);
 }
 .guest-status-detail {
   margin: 4px 0 8px;
-  padding: 8px;
+  padding: 8px 10px;
   border-radius: 10px;
-  background: rgba(8, 40, 28, 0.28);
-  color: #eefaf2;
-  font-size: 12px;
+  background: rgba(255, 248, 240, 0.9);
+  border: 1px solid rgba(20, 107, 69, 0.12);
+  color: #3d2420;
+  font-size: 13px;
   line-height: 1.45;
 }
 .guest-status-detail p { margin: 0 0 4px; overflow-wrap: anywhere; }
@@ -1146,7 +1214,24 @@ body.modal-open { overflow: hidden; }
   }
   .invite-confirm-actions { flex-direction: column; }
   .invite-confirm-actions .button { width: 100%; }
-  .guest-status-list { max-height: 120px; }
+  .guest-dialog {
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+  }
+  .guest-card {
+    width: 100%;
+    max-height: min(92dvh, var(--guest-vvh, 92dvh), 100%);
+    margin-top: auto;
+    border-radius: 22px 22px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .guest-dialog[open] {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
 }
 
 .recipe-dialog, .cart-dialog {

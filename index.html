@@ -12,7 +12,7 @@
       href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Outfit:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="css/styles.css?v=20261224ag" />
+    <link rel="stylesheet" href="css/styles.css?v=20261224ah" />
   </head>
   <body>
     <div class="page">
@@ -125,21 +125,16 @@
               </div>
             </header>
             <section class="guest-status" id="guest-status" hidden>
-              <button type="button" class="guest-status-toggle" id="guest-status-toggle" aria-expanded="true" aria-controls="guest-status-body">
-                <span class="guest-status-title">
-                  <svg class="guest-status-chevron" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false">
-                    <path d="M4.2 2.4 L8 6 L4.2 9.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"></path>
-                  </svg>
-                  <span>Guest Status</span>
+              <button type="button" class="guest-status-toggle" id="guest-status-toggle" aria-haspopup="dialog" aria-controls="guest-dialog" aria-expanded="false">
+                <span class="guest-status-head">
+                  <span class="guest-status-title">Guest Status</span>
+                  <span class="guest-status-action">View guests →</span>
                 </span>
-                <span id="guest-status-count">0 of 0 guests responded</span>
-              </button>
-              <div class="guest-status-body" id="guest-status-body">
-                <div class="guest-status-progress" id="guest-status-progress" role="progressbar" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-label="Guest responses">
+                <span class="guest-status-count" id="guest-status-count">0 of 0 guests responded</span>
+                <span class="guest-status-progress" id="guest-status-progress" role="progressbar" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-label="Guest responses">
                   <span id="guest-status-bar"></span>
-                </div>
-                <ul class="guest-status-list" id="guest-status-list"></ul>
-              </div>
+                </span>
+              </button>
             </section>
             <ol class="thread" id="crew-thread" aria-live="polite"></ol>
           </section>
@@ -259,6 +254,24 @@
       </div>
     </dialog>
 
+    <dialog class="guest-dialog" id="guest-dialog" aria-labelledby="guest-dialog-title">
+      <div class="guest-card">
+        <header class="guest-card-head">
+          <div>
+            <h2 id="guest-dialog-title">Guest Status</h2>
+            <p id="guest-dialog-count">0 of 0 guests responded</p>
+          </div>
+          <button type="button" class="icon-button recipe-close" id="guest-close" aria-label="Close guest status">×</button>
+        </header>
+        <div class="guest-card-body" id="guest-dialog-body">
+          <div class="guest-dialog-progress" id="guest-dialog-progress" role="progressbar" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-label="Guest responses">
+            <span id="guest-dialog-bar"></span>
+          </div>
+          <ul class="guest-status-list" id="guest-status-list"></ul>
+        </div>
+      </div>
+    </dialog>
+
     <dialog class="confirm-dialog" id="confirm-dialog">
       <form method="dialog" class="confirm-card">
         <h2 id="confirm-title">Delete this dinner?</h2>
@@ -271,6 +284,6 @@
     </dialog>
 
     <script src="js/config.js?v=20261224r"></script>
-    <script src="js/app.js?v=20261224ag"></script>
+    <script src="js/app.js?v=20261224ah"></script>
   </body>
 </html>

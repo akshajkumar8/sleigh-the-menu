@@ -308,7 +308,7 @@ Grocery prices are estimates obtained from live searches, a fallback price catal
 
 When pricing is incomplete, the application displays a subtotal for priced items and identifies the number of remaining unpriced ingredients.
 
-Retailer links open search results unless a verified product page is available. The application does not purchase groceries or place orders.
+Retailer links open search results for the clean ingredient name unless a verified product page is available. The application does not purchase groceries or place orders.
 
 ## Contributors
 

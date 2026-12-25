@@ -44,13 +44,70 @@ def retailer_name(store: str | None) -> str:
     return "Walmart"
 
 
+_FRACTION_CHARS = "½¼¾⅓⅔⅛⅜⅝⅞⅕⅖⅗⅘⅙⅚"
+_AMOUNT = (
+    rf"(?:\d+\s+\d+/\d+|\d+/\d+|\d+[{_FRACTION_CHARS}]|"
+    rf"[{_FRACTION_CHARS}]|\d+(?:\.\d+)?(?!\s*%))"
+)
+_SEARCH_UNIT = (
+    r"(?:fl\.?\s*oz|fluid ounces?|ounces?|oz|pounds?|lbs?|"
+    r"tablespoons?|tbsp|teaspoons?|tsp|cups?|pints?|quarts?|gallons?|"
+    r"milliliters?|ml|liters?|grams?|kilograms?|kg|"
+    r"cloves?|cans?|packages?|pkgs?|bags?|boxes?|jars?|bottles?|"
+    r"bunche?s?|heads?|stalks?|sprigs?|slices?|pieces?|"
+    r"loaves|loaf|pinches|pinch|dashes?|sticks?|cartons?|"
+    r"containers?|envelopes?|packets?)"
+)
+_QTY_UNIT = re.compile(rf"\b{_AMOUNT}\s*(?:-|to|–)?\s*(?:{_AMOUNT})?\s*{_SEARCH_UNIT}\b", re.I)
+_BARE_AMOUNT = re.compile(rf"\b{_AMOUNT}\b")
+_PREP_FOR_SEARCH = re.compile(
+    r"\b(?:thinly sliced|finely chopped|finely diced|freshly ground|"
+    r"plus more to taste|to taste|as needed|for serving|for garnish|"
+    r"chopped|minced|sliced|diced|peeled|juiced|drained|melted|"
+    r"softened|beaten|divided|packed|sifted|trimmed|halved|"
+    r"quartered|cubed|julienned|zested|torn|crumbled|rinsed|optional)\b",
+    re.I,
+)
+_PLACEHOLDER_PRODUCT = re.compile(r"example|placeholder|invented|/p/x(?:/|$)|/ip/x(?:/|$)", re.I)
+
+
+def _dedupe_search_name(text: str) -> str:
+    words = [word for word in text.split() if word]
+    if not words:
+        return ""
+    for size in range(len(words) // 2, 0, -1):
+        if len(words) % size:
+            continue
+        chunk = words[:size]
+        repeats = len(words) // size
+        if repeats > 1 and chunk * repeats == words:
+            return " ".join(chunk)
+    collapsed = [words[0]]
+    for word in words[1:]:
+        if word.lower() != collapsed[-1].lower():
+            collapsed.append(word)
+    return " ".join(collapsed)
+
+
+def clean_search_name(text: str | None) -> str:
+    """Return a retailer search term from an ingredient name or leaked recipe line."""
+    value = re.sub(r"\s+", " ", str(text or "").strip())
+    if not value:
+        return ""
+    value = re.sub(r"\([^)]*\)", " ", value)
+    value = _PREP_FOR_SEARCH.sub(" ", value)
+    value = _QTY_UNIT.sub(" ", value)
+    value = _BARE_AMOUNT.sub(" ", value)
+    value = re.sub(r"[,:;]+", " ", value)
+    value = re.sub(r"\s+", " ", value).strip(" -/")
+    return _dedupe_search_name(value)
+
+
 def search_query(item: str, quantity: str | None = None) -> str:
-    name = re.sub(r"\s+", " ", (item or "").strip())
-    size = re.sub(r"\s+", " ", (quantity or "").strip())
-    size = re.sub(r"\([^)]*use[^)]*\)", "", size, flags=re.I).strip(" ,;")
-    if size and size.lower() not in name.lower():
-        return f"{name} {size}".strip()
-    return name
+    name = clean_search_name(item)
+    if name:
+        return name
+    return clean_search_name(quantity)
 
 
 def retailer_search_url(store: str | None, item: str, quantity: str | None = None) -> str:
@@ -60,9 +117,27 @@ def retailer_search_url(store: str | None, item: str, quantity: str | None = Non
     return f"https://www.walmart.com/search?q={query}"
 
 
+def _product_slug(url: str) -> str:
+    path = (urlparse(url).path or "").lower()
+    return re.sub(r"[^a-z0-9]+", " ", path)
+
+
+def verified_product_url(url: str | None, item: str) -> bool:
+    """Keep a direct product page only when the URL identity matches the ingredient."""
+    if not url or classify_link(url) != "product" or not str(url).startswith(("http://", "https://")):
+        return False
+    if _PLACEHOLDER_PRODUCT.search(url):
+        return False
+    tokens = [token for token in re.findall(r"[a-z0-9]+", search_query(item).lower()) if len(token) > 2]
+    if not tokens:
+        return False
+    slug = _product_slug(url)
+    return all(token in slug for token in tokens)
+
+
 def grocery_url(store: str | None, item: str, quantity: str | None = None, url: str | None = None) -> str:
-    """Keep a product URL only when identity and package size were verified. Otherwise use a search link."""
-    if url and classify_link(url) == "search" and str(url).startswith(("http://", "https://")):
+    """Keep a verified product URL. Rebuild search links from the clean ingredient name."""
+    if verified_product_url(url, item):
         return str(url)
     return retailer_search_url(store, item, quantity)
 

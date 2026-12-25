@@ -31,9 +31,9 @@ ROLE_NOTES = {
     "shopper": (
         "\nCall get_dinner_state for diner count, budget, menu, recipes, and restrictions. Never ask Communicator how many people are attending. "
         "The backend already builds the grocery list from saved recipe ingredients. Price those existing cart lines. "
-        "For every ingredient of every dish, use web_search only to estimate a price. "
-        "Never invent or guess a retailer product ID. Record a Walmart or Target search URL built from the ingredient name and package size, "
-        "unless a product page's identity and package size were actually verified. If you cannot find a reliable price, still add the ingredient with set_cart_item and leave the price empty so the host sees Price unavailable. "
+        "For every ingredient of every dish, use web_search only to estimate a price. Search by the clean ingredient name, including product descriptors such as extra virgin, unsalted, gluten-free, low sodium, or coconut. Do not put recipe quantities, fractions, units, duplicate names, or preparation instructions in the search. "
+        "Never invent or guess a retailer product ID. Record a Walmart or Target search URL built from the clean ingredient name, "
+        "unless a product page's identity and package size were actually verified. Keep recipe quantities on the cart line. If you cannot find a reliable price, still add the ingredient with set_cart_item and leave the price empty so the host sees Price unavailable. "
         "Include every required recipe ingredient, including cooking oils, salt, pepper, butter, flour, sugar, vanilla, seasonings, herbs, sauces, baking ingredients, and garnishes. "
         "Do not assume the host already owns pantry staples. Estimate the price for the quantity needed for the "
         "whole table and call set_cart_item(course, item, quantity, price, store, url) for each line (course = starter/main/side/dessert/other). "

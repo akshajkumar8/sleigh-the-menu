@@ -34,7 +34,7 @@ def fill_cart_from_recipes(did: str) -> dict:
                 quantity,
                 None,
                 "Walmart",
-                retailer_search_url("Walmart", name, quantity),
+                retailer_search_url("Walmart", name),
                 None,
                 price_status="unavailable",
             )
@@ -51,7 +51,7 @@ def apply_fallback_prices(did: str) -> dict:
     for item in dinners.cart_state(did)["items"]:
         if item.get("price") is not None:
             continue
-        entry = price_catalog.lookup(item.get("item") or "")
+        entry = price_catalog.lookup(item.get("item") or "", item.get("quantity"))
         if not entry:
             continue
         dinners.set_cart_item(

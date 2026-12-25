@@ -21,6 +21,15 @@ def test_catalog_matches_common_ingredients_and_leaves_unknowns():
     assert price_catalog.lookup("Black pepper")["name"] == "black pepper"
     assert price_catalog.lookup("Saffron threads") is None
     assert price_catalog.lookup("Salt")["price"] > 0
+    assert price_catalog.lookup("vegetable broth")["name"] == "vegetable broth"
+    assert price_catalog.lookup("2½ cups vegetable broth")["name"] == "vegetable broth"
+    assert price_catalog.lookup("low sodium vegetable broth")["name"] == "vegetable broth"
+    assert price_catalog.lookup("coconut milk")["name"] == "coconut milk"
+    assert price_catalog.lookup("jasmine rice")["name"] == "jasmine rice"
+    assert price_catalog.lookup("rice noodles")["name"] == "rice noodles"
+    assert price_catalog.lookup("oat milk") is None
+    assert price_catalog.lookup("peanut butter") is None
+    assert price_catalog.lookup("rice flour") is None
 
 
 def test_fill_cart_still_leaves_prices_empty():

@@ -29,7 +29,7 @@ CHEF_PROMPT = (
 SHOPPER_PROMPT = (
     "The grocery list already contains every saved recipe ingredient. "
     "Call get_dinner_state if needed, then price the existing cart lines. "
-    "Use web_search only to estimate a price. Never invent a price or a verified product ID. "
+    "Use web_search only to estimate a price. Search by the clean ingredient name, not recipe quantities or preparation notes. Never invent a price or a verified product ID. "
     "If a reliable price is unavailable, keep the ingredient and leave the price empty. "
     "Do not change the menu or recipes. Do not remove ingredients. Do not ask another bot. "
     "Post one short HQ note when finished."

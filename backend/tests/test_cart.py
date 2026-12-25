@@ -170,6 +170,8 @@ def test_unverified_product_urls_become_search_links():
     assert item["url"].startswith("https://www.walmart.com/search?q=")
     assert "10001" not in item["url"]
     assert "Whole" in item["url"] or "mushrooms" in item["url"].lower()
+    assert "package" not in item["url"].lower()
+    assert "8" not in item["url"]
     target = grocery_url("Target", "Broccolini", "1 bunch", "https://www.target.com/p/example-broccolini/1")
     assert target.startswith("https://www.target.com/s?searchTerm=")
     assert retailer_search_url("Walmart", "Whole milk", "1 quart") == grocery_url("Walmart", "Whole milk", "1 quart")

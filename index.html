@@ -12,7 +12,7 @@
       href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Outfit:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="css/styles.css?v=20261224ah" />
+    <link rel="stylesheet" href="css/styles.css?v=20261225a" />
   </head>
   <body>
     <div class="page">
@@ -112,6 +112,14 @@
             <p class="menu-foot" id="menu-foot">The Chef has not plated anything yet.</p>
             <p class="menu-budget" id="menu-budget" hidden></p>
             <p class="menu-review" id="menu-review" hidden>Please verify ingredients, packaging, and preparation with your guests.</p>
+            <button type="button" class="menu-save" id="save-menu" hidden>
+              <svg class="menu-save-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <path d="M10 3.2v8.1M6.6 8.4 10 11.8l3.4-3.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M4.2 14.6v1.4c0 .7.5 1.2 1.2 1.2h9.2c.7 0 1.2-.5 1.2-1.2v-1.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+              <span id="save-menu-label">Save Menu &amp; Recipes</span>
+            </button>
+            <p class="menu-save-status" id="save-menu-status" role="status" aria-live="polite"></p>
           </article>
         </section>
 
@@ -167,7 +175,16 @@
             <p id="recipe-source" hidden></p>
             <ul id="recipe-meta" class="recipe-meta"></ul>
           </div>
-          <button type="button" class="icon-button recipe-close" id="recipe-close" aria-label="Close recipe">×</button>
+          <div class="recipe-head-actions">
+            <button type="button" class="recipe-copy" id="recipe-copy">
+              <svg class="recipe-copy-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <rect x="7.2" y="3.4" width="8.4" height="10.2" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                <path d="M12.6 13.6v1.6c0 .8-.6 1.4-1.4 1.4H5.4c-.8 0-1.4-.6-1.4-1.4V7.4c0-.8.6-1.4 1.4-1.4H7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+              <span id="recipe-copy-label">Copy Recipe</span>
+            </button>
+            <button type="button" class="icon-button recipe-close" id="recipe-close" aria-label="Close recipe">×</button>
+          </div>
         </header>
         <div class="recipe-card-body">
           <h3>Ingredients</h3>
@@ -272,6 +289,17 @@
       </div>
     </dialog>
 
+    <dialog class="copy-fallback-dialog" id="copy-fallback-dialog" aria-labelledby="copy-fallback-title">
+      <div class="copy-fallback-card">
+        <h2 id="copy-fallback-title">Copy this recipe</h2>
+        <p>Copying isn’t available in this browser. Select the recipe text, then copy it.</p>
+        <textarea id="copy-fallback-text" readonly rows="12"></textarea>
+        <div class="confirm-actions">
+          <button type="button" class="button secondary" id="copy-fallback-close">Done</button>
+        </div>
+      </div>
+    </dialog>
+
     <dialog class="confirm-dialog" id="confirm-dialog">
       <form method="dialog" class="confirm-card">
         <h2 id="confirm-title">Delete this dinner?</h2>
@@ -284,6 +312,6 @@
     </dialog>
 
     <script src="js/config.js?v=20261224r"></script>
-    <script src="js/app.js?v=20261224ah"></script>
+    <script src="js/app.js?v=20261225a"></script>
   </body>
 </html>

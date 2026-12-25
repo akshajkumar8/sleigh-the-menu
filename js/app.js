@@ -59,6 +59,11 @@
   var crewScrollBeforeModal = 0;
   var recipeMenuScroll = 0;
   var recipePageScroll = 0;
+  var savingPdf = false;
+  var saveResetTimer = 0;
+  var copyResetTimer = 0;
+  var openRecipeCourse = "";
+  var copyFallbackDialog = document.getElementById("copy-fallback-dialog");
 
   function money(value) {
     if (value == null || value === "") return "Pricing unavailable";
@@ -312,6 +317,192 @@
     return Boolean((recipe.ingredients || []).length && (recipe.steps || []).length);
   }
 
+  function allRecipesReady() {
+    return ["starter", "main", "side", "dessert"].every(recipeReady);
+  }
+
+  function privateTokens() {
+    var tokens = [];
+    var state = dinnerState || {};
+    if (state.host_name) tokens.push(String(state.host_name));
+    ((state.guests) || []).forEach(function (guest) {
+      if (guest && guest.name) tokens.push(String(guest.name));
+      if (guest && guest.email) {
+        tokens.push(String(guest.email));
+        tokens.push(String(guest.email).split("@")[0]);
+      }
+    });
+    return tokens.filter(function (token) { return token && token.length >= 3; })
+      .sort(function (a, b) { return b.length - a.length; });
+  }
+
+  function sanitizeExportText(value) {
+    var text = String(value || "").replace(/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/gi, "");
+    privateTokens().forEach(function (token) {
+      var escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      text = text.replace(new RegExp("\\b" + escaped + "\\b", "gi"), "a guest");
+    });
+    return text.replace(/[ \t]{2,}/g, " ").trim();
+  }
+
+  function minutesPhrase(value) {
+    var minutes = Number(value);
+    if (!minutes || minutes < 0) return "";
+    if (minutes >= 60) {
+      var hours = Math.floor(minutes / 60);
+      var mins = minutes % 60;
+      return hours + " hour" + (hours === 1 ? "" : "s") + (mins ? " " + mins + " minute" + (mins === 1 ? "" : "s") : "");
+    }
+    return minutes + " minute" + (minutes === 1 ? "" : "s");
+  }
+
+  function courseCopyLabel(course) {
+    if (course === "main") return "Main Course";
+    if (!course) return "";
+    return course.charAt(0).toUpperCase() + course.slice(1);
+  }
+
+  function recipeCopyText(recipe) {
+    var lines = [sanitizeExportText(recipe.dish || "Recipe"), courseCopyLabel(recipe.course), ""];
+    if (recipe.servings) lines.push("Serves: " + recipe.servings);
+    var prep = minutesPhrase(recipe.prep_minutes);
+    var cook = minutesPhrase(recipe.cook_minutes);
+    var rest = minutesPhrase(recipe.rest_minutes);
+    var chill = minutesPhrase(recipe.chill_minutes);
+    var total = minutesPhrase(recipe.total_minutes);
+    if (prep) lines.push("Preparation time: " + prep);
+    if (cook) lines.push("Cooking time: " + cook);
+    if (rest) lines.push("Resting time: " + rest);
+    if (chill) lines.push("Chilling time: " + chill);
+    if (total) lines.push("Total time: " + total);
+    var description = sanitizeExportText(recipe.description);
+    if (description) lines.push("", description);
+    lines.push("", "INGREDIENTS", "");
+    (recipe.ingredients || []).forEach(function (item) {
+      var line = sanitizeExportText(ingredientLine(item));
+      if (line) lines.push("• " + line);
+    });
+    lines.push("", "INSTRUCTIONS", "");
+    (recipe.steps || []).forEach(function (step, index) {
+      var text = sanitizeExportText(step);
+      if (!text) return;
+      lines.push((index + 1) + ". " + text);
+      lines.push("");
+    });
+    var notes = (recipe.dietary_notes || []).map(sanitizeExportText).filter(Boolean);
+    if (notes.length) {
+      lines.push("NOTES", "");
+      notes.forEach(function (note) { lines.push(note); });
+      lines.push("");
+    }
+    var sourceUrl = String(recipe.source_url || "");
+    if (/^https?:\/\//i.test(sourceUrl)) {
+      lines.push("SOURCE", "", sourceUrl, "");
+    }
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
+  }
+
+  function setSaveMenuState(state, message) {
+    var button = document.getElementById("save-menu");
+    var label = document.getElementById("save-menu-label");
+    var status = document.getElementById("save-menu-status");
+    if (!button || !label) return;
+    button.classList.toggle("is-success", state === "success");
+    button.disabled = state === "loading";
+    if (state === "loading") label.textContent = "Preparing PDF…";
+    else if (state === "success") label.textContent = "Saved";
+    else if (state === "error") label.textContent = "Save Menu & Recipes";
+    else label.textContent = "Save Menu & Recipes";
+    if (status) status.textContent = message || "";
+  }
+
+  function updateSaveMenuButton(menu) {
+    var button = document.getElementById("save-menu");
+    if (!button) return;
+    var ready = Boolean(menu && !menu.is_empty && allRecipesReady());
+    button.hidden = !ready;
+    if (!ready) {
+      setSaveMenuState("idle", "");
+      savingPdf = false;
+    }
+  }
+
+  function filenameFromDisposition(header, fallback) {
+    var match = /filename=\"?([^\";]+)\"?/i.exec(header || "");
+    return (match && match[1]) || fallback;
+  }
+
+  function isAppleMobile() {
+    return /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  }
+
+  function deliverPdf(blob, filename) {
+    var file = null;
+    try { file = new File([blob], filename, { type: "application/pdf" }); } catch (error) {}
+    var mobile = isAppleMobile() || /Android/i.test(navigator.userAgent);
+    if (mobile && file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      return navigator.share({ files: [file], title: filename }).catch(function (error) {
+        if (error && error.name === "AbortError") return;
+        return previewOrDownloadPdf(blob, filename);
+      });
+    }
+    return Promise.resolve(previewOrDownloadPdf(blob, filename));
+  }
+
+  function previewOrDownloadPdf(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    var canDownload = "download" in link && !isAppleMobile();
+    if (canDownload) {
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } else {
+      var opened = window.open(url, "_blank", "noopener");
+      if (!opened) {
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }
+    }
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+  }
+
+  function saveMenuPdf() {
+    if (savingPdf || !dinnerId || !allRecipesReady()) return;
+    savingPdf = true;
+    if (saveResetTimer) window.clearTimeout(saveResetTimer);
+    setSaveMenuState("loading", "Preparing your menu and recipes.");
+    fetch(API + "/dinners/" + dinnerId + "/menu.pdf", { credentials: "include" }).then(function (response) {
+      if (!response.ok) {
+        return response.json().catch(function () { return {}; }).then(function (body) {
+          var error = new Error(body.detail || "The PDF could not be prepared.");
+          error.status = response.status;
+          throw error;
+        });
+      }
+      var filename = filenameFromDisposition(response.headers.get("Content-Disposition"), "Sleigh-the-Menu-Christmas-Dinner.pdf");
+      return response.blob().then(function (blob) {
+        return deliverPdf(blob, filename).then(function () { return filename; });
+      });
+    }).then(function () {
+      setSaveMenuState("success", "Menu and recipes saved.");
+      saveResetTimer = window.setTimeout(function () { setSaveMenuState("idle", ""); }, 2200);
+    }).catch(function (error) {
+      setSaveMenuState("error", (error && error.message) || "The PDF could not be prepared. Try again.");
+      saveResetTimer = window.setTimeout(function () { setSaveMenuState("idle", ""); }, 3200);
+    }).then(function () {
+      savingPdf = false;
+      var button = document.getElementById("save-menu");
+      if (button) button.disabled = false;
+    });
+  }
+
   function inviteDismissKey() {
     return "sleigh.inviteDismissed." + (dinnerId || "");
   }
@@ -460,6 +651,7 @@
     });
     renderGuests((dinnerState && dinnerState.guests) || window.__sleighGuests || []);
     renderConfirm(dinnerState);
+    updateSaveMenuButton(menu);
   }
 
   function linkLabel(item) {
@@ -742,6 +934,8 @@
         steps.appendChild(li);
       });
       document.getElementById("recipe-diet").textContent = (recipe.dietary_notes || []).join(" ");
+      openRecipeCourse = course;
+      resetCopyButton();
       if (guestDialog && guestDialog.open) closeGuestModal(false);
       recipeDialog.showModal();
       syncModalLock();
@@ -756,8 +950,57 @@
     });
   }
 
+  function resetCopyButton() {
+    var button = document.getElementById("recipe-copy");
+    var label = document.getElementById("recipe-copy-label");
+    if (copyResetTimer) window.clearTimeout(copyResetTimer);
+    if (button) button.classList.remove("is-copied");
+    if (label) label.textContent = "Copy Recipe";
+  }
+
+  function showCopyFallback(text) {
+    var area = document.getElementById("copy-fallback-text");
+    if (!copyFallbackDialog || !area) return;
+    area.value = text;
+    copyFallbackDialog.showModal();
+    area.focus();
+    area.select();
+  }
+
+  function markCopied() {
+    var button = document.getElementById("recipe-copy");
+    var label = document.getElementById("recipe-copy-label");
+    if (button) button.classList.add("is-copied");
+    if (label) label.textContent = "Copied!";
+    copyResetTimer = window.setTimeout(resetCopyButton, 2000);
+  }
+
+  function copyCurrentRecipe() {
+    var recipes = (dinnerState && dinnerState.recipes) || {};
+    var recipe = recipes[openRecipeCourse];
+    if (!recipe) return;
+    var text = recipeCopyText(recipe);
+    var body = document.querySelector(".recipe-card-body");
+    var scroll = body ? body.scrollTop : 0;
+    var succeed = function () {
+      markCopied();
+      if (body) body.scrollTop = scroll;
+    };
+    var fail = function () {
+      showCopyFallback(text);
+      if (body) body.scrollTop = scroll;
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(succeed).catch(fail);
+      return;
+    }
+    fail();
+  }
+
   function closeRecipe() {
     if (recipeDialog.open) recipeDialog.close();
+    if (copyFallbackDialog && copyFallbackDialog.open) copyFallbackDialog.close();
+    resetCopyButton();
     syncModalLock();
     var menuCard = document.getElementById("menu-card");
     if (menuCard) menuCard.scrollTop = recipeMenuScroll;
@@ -1665,6 +1908,7 @@
       closeMenu();
       closeRecipe();
       closeCart();
+      if (copyFallbackDialog && copyFallbackDialog.open) copyFallbackDialog.close();
       if (inviteDialog && inviteDialog.open) closeInviteModal(true);
       if (guestDialog && guestDialog.open) closeGuestModal();
     }
@@ -1683,6 +1927,14 @@
     openRecipe(slot.getAttribute("data-course"));
   });
   document.getElementById("recipe-close").addEventListener("click", closeRecipe);
+  var saveMenuButton = document.getElementById("save-menu");
+  if (saveMenuButton) saveMenuButton.addEventListener("click", saveMenuPdf);
+  var recipeCopyButton = document.getElementById("recipe-copy");
+  if (recipeCopyButton) recipeCopyButton.addEventListener("click", copyCurrentRecipe);
+  var copyFallbackClose = document.getElementById("copy-fallback-close");
+  if (copyFallbackClose) copyFallbackClose.addEventListener("click", function () {
+    if (copyFallbackDialog && copyFallbackDialog.open) copyFallbackDialog.close();
+  });
   document.getElementById("cart-close").addEventListener("click", closeCart);
   if (cartExpand) cartExpand.addEventListener("click", openCart);
 

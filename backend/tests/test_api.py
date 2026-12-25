@@ -61,6 +61,12 @@ def test_home_page_has_invitation_confirmation_controls():
     assert "View guests" in home.text
     assert 'id="guest-status-list"' in home.text
     assert "View recipe" in client.get("/js/app.js").text
+    assert 'id="save-menu"' in home.text
+    assert "Save Menu &amp; Recipes" in home.text
+    assert 'id="recipe-copy"' in home.text
+    assert "Copy Recipe" in home.text
+    assert "Save Menu & Recipes" in client.get("/js/app.js").text
+    assert "Copy Recipe" in client.get("/js/app.js").text
     script = client.get("/js/app.js")
     assert script.status_code == 200
     assert "This network has reached today's live dinner limit." in script.text
@@ -90,6 +96,8 @@ def test_privacy_page_and_owner_can_delete_dinner():
     assert "This page is a factual description of the app, not a compliance certification." not in privacy.text
     assert "xAI Grok API" in privacy.text
     assert "confirmation email" in privacy.text.lower()
+    assert "download a PDF of the current menu and recipes" in privacy.text
+    assert "They do not include guest names, email addresses, or private dietary records." in privacy.text
     assert other.delete(f"/dinners/{dinner['id']}").status_code == 404
     deleted = owner.delete(f"/dinners/{dinner['id']}")
     assert deleted.status_code == 200

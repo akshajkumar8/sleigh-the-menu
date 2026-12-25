@@ -22,6 +22,8 @@ Sleigh the Menu brings these tasks together in a single application. The host de
 - **Guest confirmation emails** — After a reply is recorded, send that guest a confirmation of the attendance and dietary details stored for them.
 - **Dietary preference extraction** — Distinguish confirmed allergies, severity, dietary restrictions, preferences, and dislikes from natural language replies.
 - **Personalized menus** — Generate four-course menus with ingredient measurements, cooking instructions, preparation times, recipe sources when available, and a clear View recipe action.
+- **Save Menu & Recipes** — Download a printable PDF cookbook of the current menu and all four recipes once they are ready.
+- **Copy Recipe** — Copy an individual recipe as clean plain text for notes, documents, or messages.
 - **Grocery planning** — Consolidate ingredients across recipes, estimate purchase costs, and provide retailer search links.
 - **Pantry management** — Mark ingredients already on hand and automatically adjust estimated purchase costs.
 - **Real-time updates** — Follow agent activity and dinner progress through Server-Sent Events.
@@ -88,7 +90,7 @@ flowchart TD
 | Component | Technology |
 | --- | --- |
 | Frontend | HTML, CSS, JavaScript |
-| Backend | Python, FastAPI, Pydantic |
+| Backend | Python, FastAPI, Pydantic, ReportLab |
 | AI | xAI Grok (`grok-4.7`) |
 | Email | AgentMail, webhooks |
 | Database | SQLite |

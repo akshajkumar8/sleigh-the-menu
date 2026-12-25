@@ -1127,6 +1127,115 @@ body.modal-open { overflow: hidden; }
   font-size: 13px;
 }
 .menu-budget[hidden], .menu-review[hidden] { display: none; }
+.menu-save {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  align-self: center;
+  margin: 12px auto 0;
+  min-height: 40px;
+  padding: 8px 16px;
+  border: 1px solid rgba(20, 107, 69, 0.28);
+  border-radius: 999px;
+  background: linear-gradient(180deg, #2f9a62, #146b45);
+  color: #fff6ee;
+  font-family: Outfit, "Avenir Next", sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+}
+.menu-save[hidden] { display: none; }
+.menu-save-icon { width: 15px; height: 15px; flex: 0 0 auto; }
+.menu-save:hover { background: linear-gradient(180deg, #278a57, #0f5a3a); }
+.menu-save:focus-visible {
+  outline: 2px solid #e7c36a;
+  outline-offset: 2px;
+}
+.menu-save:active { transform: translateY(1px); }
+.menu-save:disabled {
+  opacity: 0.72;
+  cursor: wait;
+  transform: none;
+}
+.menu-save.is-success {
+  background: linear-gradient(180deg, #1f7a4c, #0f4d32);
+}
+.menu-save-status {
+  min-height: 0;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.menu-save-status:empty { display: none; }
+.recipe-head-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.recipe-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 11px;
+  border: 1px solid rgba(20, 107, 69, 0.28);
+  border-radius: 999px;
+  background: #f4fff8;
+  color: #0f4d32;
+  font-family: Outfit, "Avenir Next", sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.recipe-copy-icon { width: 14px; height: 14px; }
+.recipe-copy:hover { background: #e7f6ee; }
+.recipe-copy:focus-visible {
+  outline: 2px solid #146b45;
+  outline-offset: 2px;
+}
+.recipe-copy:active { background: #dcefe4; }
+.recipe-copy.is-copied {
+  background: #146b45;
+  color: #fff6ee;
+  border-color: #146b45;
+}
+.copy-fallback-dialog {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.copy-fallback-dialog::backdrop { background: rgba(30, 8, 12, 0.55); }
+.copy-fallback-card {
+  width: min(520px, calc(100vw - 32px));
+  background: linear-gradient(180deg, #fffaf4, #fff1e4);
+  color: #2a1418;
+  border-radius: 18px;
+  padding: 22px 20px 16px;
+  box-shadow: 0 22px 40px rgba(70, 8, 18, 0.28);
+  border: 1px solid rgba(210, 58, 74, 0.18);
+}
+.copy-fallback-card h2 {
+  margin: 0;
+  font-family: "Cormorant Garamond", Georgia, serif;
+  font-size: 28px;
+  font-weight: 600;
+}
+.copy-fallback-card p { margin: 10px 0 0; color: #7a534c; line-height: 1.45; }
+.copy-fallback-card textarea {
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(122, 83, 76, 0.22);
+  border-radius: 12px;
+  background: #fffaf4;
+  color: #2a1418;
+  font: 14px/1.45 Outfit, "Avenir Next", sans-serif;
+  resize: vertical;
+}
 
 .confirm-dialog {
   border: 0;
@@ -1380,6 +1489,9 @@ body.modal-open { overflow: hidden; }
   .cart-line { grid-template-columns: 1fr; }
   #recipe-ingredients li { font-size: 15px; }
   .recipe-meta li { min-width: 64px; }
+  .recipe-card-head { flex-wrap: wrap; }
+  .recipe-head-actions { width: 100%; justify-content: flex-end; }
+  .menu-save { width: calc(100% - 8px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
